@@ -38,6 +38,8 @@ import type * as httpJson from "../httpJson.js";
 import type * as lib from "../lib.js";
 import type * as livePagePreview from "../livePagePreview.js";
 import type * as machines from "../machines.js";
+import type * as mcp from "../mcp.js";
+import type * as mcpThreads from "../mcpThreads.js";
 import type * as memorySync from "../memorySync.js";
 import type * as migrations from "../migrations.js";
 import type * as moveMachine from "../moveMachine.js";
@@ -116,6 +118,8 @@ declare const fullApi: ApiFromModules<{
   lib: typeof lib;
   livePagePreview: typeof livePagePreview;
   machines: typeof machines;
+  mcp: typeof mcp;
+  mcpThreads: typeof mcpThreads;
   memorySync: typeof memorySync;
   migrations: typeof migrations;
   moveMachine: typeof moveMachine;
@@ -188,4 +192,5 @@ export declare const components: {
   staticHosting: import("@convex-dev/static-hosting/_generated/component.js").ComponentApi<"staticHosting">;
   stateMachines: import("@convex-dev/state-machines/_generated/component.js").ComponentApi<"stateMachines">;
   artifactData: import("../components/artifactData/_generated/component.js").ComponentApi<"artifactData">;
+  mcp: import("@convex-dev/mcp/_generated/component.js").ComponentApi<"mcp">;
 };

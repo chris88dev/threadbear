@@ -139,6 +139,13 @@ Built 28 Oct 2026 (thread 66935d23).
   for a Mac the librarian's box can't ask. What it would have saved is in
   `window.__viewsSaved`. Pictures come from it in headless Chrome
   (`taskpolicy -c utility`), driven through the DOM, never the real pointer.
+- `/connect` (`web/src/connect.tsx`), a page of its own outside the
+  sidebar layout. With `?request=<id>` it asks whether to let an outside
+  agent in to the backend's MCP server (docs/convex-backend.md, "The MCP
+  server"): Allow and Deny call `mcp:authorize` and send the browser back
+  to the agent. Without a request it's Connected agents, from the gear
+  menu: the server's address, each connection with Disconnect, and a form
+  that makes an API key.
 - The Mac app's thread `...` menu has **Open on the web**. It takes the site
   from `runner.status`'s `sync.site` (configured in runner.json), falling
   back to `sync.url` (`.convex.cloud` → `.convex.site`), so

@@ -30,6 +30,7 @@ import {
   privateArtifactGate,
   readArtifactTicket,
 } from './artifactPage';
+import { mcp } from './mcp';
 
 const http = httpRouter();
 
@@ -506,6 +507,11 @@ http.route({
 // A task from one of Mike's shortcuts, with a key that only adds tasks
 // (taskCapture.ts). Off unless the deployment has its env set.
 http.route({ path: TASK_CAPTURE_PATH, method: 'POST', handler: capture });
+
+// The MCP server (mcp.ts): /mcp, its OAuth endpoints under /mcp/oauth/, and
+// the /.well-known/ documents an MCP client reads to find them. Exact
+// paths, so they win over the site's catch-all below.
+mcp.registerRoutes(http);
 
 // The site's own pages go out with NO_FRAMES too. registerStaticRoutes has
 // no option for headers, so it registers onto this stand-in router, which
