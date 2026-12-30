@@ -1619,6 +1619,8 @@ In the main thread or the Threads list it closes the window, which quits
 the app.
 Right-click a title for Hide Title, which leaves the panel without a bar
 while it's on its own; a thin strip along its top still lets you drag it.
+The same menu closes the panel, or folds the sidebar away with Collapse
+Sidebar, and shows the key for each that has one.
 
 The icons down the right edge of the window open and close the thread's own
 panels: Highlights at the top, one for each panel its plugins add, the
@@ -1652,7 +1654,7 @@ button on the rail brings it to the front. Unpin, on the same menu, puts the
 ordinary panel back.
 
 The View menu has the rest: Show or Hide Threads (⌃⌘S) for the list,
-Collapse or Expand Threads (⌘/), which folds the list away while the bar
+Collapse or Expand Sidebar (⌘/), which folds the list away while the bar
 of icons on the left stays, gives its room to the thread, and brings it
 back at the same width. The icons in that bar do it too: click the one
 that's lit to fold its list away, and any of them to bring the list back.
@@ -3934,7 +3936,7 @@ key:
 - Zoom Out: `zoomOut`, ⌘-
 - Actual Size: `actualSize`, ⌘0
 - Show Threads: `toggleThreads`, ⌃⌘S, and `toggleThreadsAlso`, ⌘B
-- Collapse Threads: `collapseThreads`, ⌘/
+- Collapse Sidebar: `collapseThreads`, ⌘/
 - Show Sidebar Panels: `toggleSidebarPanels`, ⇧⌘B, closes Updates, Usage and Setup and keeps the Threads list
 - Show Panels: `togglePanels`, ⌥⌘P
 - Show Terminal: `toggleTerminal`, ⌘J, and `toggleTerminalAlso`, ⌘` (it takes ⌘` from macOS's switching between Threadbear's own windows)
