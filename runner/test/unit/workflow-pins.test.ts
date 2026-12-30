@@ -158,7 +158,7 @@ test('the Mac release publish job runs no actions, checks nothing out, and verif
   assert.deepEqual(usesOf(publish), [], 'the publish job runs no actions at all');
   assert.doesNotMatch(publish, /checkout|cargo|rustup/, 'the publish job runs no repo code or build tools');
   assert.match(publish, /github\.repository == 'mikecann\/threadbear'/);
-  assert.match(publish, /WANT: \$\{\{ needs\.mac\.outputs\.sha256 \}\}/);
+  assert.match(publish, /WANT: \$\{\{ needs\.sign\.outputs\.sha256 \}\}/);
   assert.match(publish, /\[ "\$got" = "\$WANT" \]/);
   assert.match(build, /grep -qx threadbear-mac-arm64\.zip[\s\S]*grep -qx threadbear-mac-arm64\.sha256/);
   assert.match(publish, /gh release upload "\$TAG" --clobber/);
@@ -265,4 +265,27 @@ test("only the Mac's and Android's workflows make a release GitHub's latest, onc
   const desktop = fs.readFileSync(path.join(workflowsDir, 'desktop-release.yml'), 'utf8');
   assert.match(desktop, /gh release create .* --latest=false/);
   assert.doesNotMatch(desktop, /gh release edit|--latest="/);
+});
+
+test('the Apple certificate only meets the Mac signing job, which builds nothing and checks the archive first', () => {
+  const keyed: string[] = [];
+  for (const [file, text] of workflows()) {
+    for (const [name, body] of jobsOf(text)) if (/secrets\.MAC_/.test(body)) keyed.push(`${file}:${name}`);
+  }
+  assert.deepEqual(keyed, ['mac-release.yml:sign']);
+  const jobs = jobsOf(fs.readFileSync(path.join(workflowsDir, 'mac-release.yml'), 'utf8'));
+  const sign = jobs.get('sign')!;
+  assert.match(sign, /^ {4}environment: mac-release$/m, 'the environment only gives its secrets to main');
+  assert.match(sign, /^ {4}if: github\.ref == 'refs\/heads\/main'/m);
+  assert.match(sign, /ref: \$\{\{ github\.sha \}\}/, "main's signing script, not the release tag's");
+  assert.doesNotMatch(sign, /cargo|rustup|make-bundle|contents: write/);
+  const step = sign.split(/\n {6}- /).filter((st) => /secrets\.MAC_/.test(st));
+  assert.equal(step.length, 1);
+  assert.match(step[0], /WANT: \$\{\{ needs\.mac\.outputs\.sha256 \}\}/);
+  const check = step[0].search(/\[ "\$got" = "\$WANT" \] \|\| \{[^}]*exit 1; \}/);
+  assert.ok(check > 0 && check < step[0].indexOf('sign-mac-release.sh'), 'the digest is checked before anything is signed');
+  for (const name of ['attest', 'publish']) {
+    assert.match(jobs.get(name)!, /--name mac-release-signed/, `${name} takes the signed archive`);
+    assert.doesNotMatch(jobs.get(name)!, /mac-release-archive/, `${name} never takes the unsigned one`);
+  }
 });
