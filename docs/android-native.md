@@ -356,7 +356,8 @@ an Android verdict for the daily tag to wait on.
   changed hash for a version that was already there is the thing this is for, so
   stop and find out why rather than accept it. Moving the Android plugin on also
   needs `aapt2`'s `-linux`, `-osx` and `-windows` files, as a build only records its
-  own system's, and `toolchain/pins.txt`'s build tools if its default moved. The
+  own system's, and the build tools in `toolchain/` if its default moved (the top of
+  `pins.txt` says what to change). The
   first list (31 Dec 2026) was made on an empty cache on one network and all 1,073
   files compared with the public repositories from another.
 - The version is the tag's date (`versionName` 2026-11-12, `versionCode`

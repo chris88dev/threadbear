@@ -132,7 +132,10 @@ test('the Android build only takes the JDK, SDK, libraries and plugins it has ha
   }
   assert.match(android('gradle-ci.sh'), /--dependency-verification strict/);
   assert.match(android('gradle-ci.sh'), /-Pandroid\.builder\.sdkDownload=false/);
-  for (const line of android('toolchain/pins.txt').split('\n').filter((l) => l && !l.startsWith('#'))) assert.match(line, /^[0-9a-f]{64} https:\/\/\S+$/);
+  assert.match(android('gradle-ci.sh'), /\[ -s gradle\/verification-metadata\.xml \] \|\|/, 'a missing list stops the build');
+  const pins = android('toolchain/pins.txt').split('\n').filter((l) => l && !l.startsWith('#'));
+  assert.equal(pins.length, 3);
+  for (const line of pins) assert.match(line, /^[0-9a-f]{64} https:\/\/\S+$/);
 
   const metadata = android('gradle/verification-metadata.xml');
   assert.match(metadata, /<verify-metadata>true<\/verify-metadata>/);

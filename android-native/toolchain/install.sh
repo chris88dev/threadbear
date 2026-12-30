@@ -8,11 +8,13 @@
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 to="${1:?usage: install.sh <empty folder>}"
-mkdir -p "$to/downloads"
-[ -z "$(ls "$to/downloads")" ] || { echo "$to has been used already." >&2; exit 2; }
+mkdir -p "$to"
+[ -z "$(ls -A "$to")" ] || { echo "$to isn't empty." >&2; exit 2; }
+to="$(cd "$to" && pwd)"
+mkdir "$to/downloads"
 
 files=()
-while read -r sha url; do
+while read -r sha url || [ -n "$sha" ]; do
   case "$sha" in ''|'#'*) continue ;; esac
   file="$to/downloads/$(basename "$url")"
   curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 --retry-all-errors -o "$file" "$url"

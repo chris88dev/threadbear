@@ -19,6 +19,8 @@
 #   ./gradle-ci.sh :kit:test :app:assembleGithubDebug :app:assembleFdroidRelease
 set -euo pipefail
 cd "$(dirname "$0")"
+# With no file Gradle checks nothing, even when told to be strict.
+[ -s gradle/verification-metadata.xml ] || { echo "gradle/verification-metadata.xml is missing, so nothing would be checked." >&2; exit 2; }
 log="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/threadbear-gradle-ci.log"
 
 run_gradle() {
