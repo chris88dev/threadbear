@@ -47,11 +47,13 @@ printf '%s' "$MAC_CERTIFICATE_P12" | base64 --decode > "$work/certificate.p12"
 security import "$work/certificate.p12" -k "$keychain" -P "$MAC_CERTIFICATE_PASSWORD" -T /usr/bin/codesign >/dev/null
 rm "$work/certificate.p12"
 security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" >/dev/null
-identity="$(security find-identity -v -p codesigning "$keychain" | awk -v team="($team)" '/"Developer ID Application:/ && index($0, team) { print $2; exit }')"
+# Read whole first: stopping at the first match can break the pipe and end this.
+identities="$(security find-identity -v -p codesigning "$keychain")"
+identity="$(awk -v team="($team)" '!found && /"Developer ID Application:/ && !/CSSMERR_/ && index($0, team) { print $2; found = 1 }' <<< "$identities")"
 [ -n "$identity" ] || { echo "The certificate isn't a Developer ID Application one of team $team." >&2; exit 1; }
 
-# Inside out. Both load Chromium, which its own makers signed, not this team;
-# only the helper runs pages' JavaScript, so only it may make code as it goes.
+# Inside out. Both load Chromium, which isn't signed by this team, so both may
+# load libraries that aren't; only the helper runs pages' JavaScript, so only it may make code as it goes.
 sign() { codesign --force --timestamp --options runtime --keychain "$keychain" --sign "$identity" "$@"; }
 sign --identifier "$bundle_id.web-helper" --entitlements "$here/mac-release-helper.entitlements" "$helper"
 sign --entitlements "$here/mac-release.entitlements" "$app"

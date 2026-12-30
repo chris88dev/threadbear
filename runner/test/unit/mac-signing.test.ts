@@ -23,7 +23,7 @@ if (tool === 'ditto' && a[0] === '-x') {
   for (const f of ['threadbear-gpui', 'threadbear-web-helper']) fs.writeFileSync(path.join(mac, f), f);
 } else if (tool === 'ditto') fs.writeFileSync(a.at(-1), 'zip');
 if (tool === 'security' && a[0] === 'list-keychains' && !a.includes('-s')) say('    "/Users/someone/My Keychains/login.keychain-db"');
-if (tool === 'security' && a[0] === 'find-identity') say('  1) ' + 'A'.repeat(40) + ' "' + (process.env.IDENTITY ?? 'Developer ID Application: Michael Cann (4DTAZSZL6B)') + '"');
+if (tool === 'security' && a[0] === 'find-identity') say('  1) ' + 'B'.repeat(40) + ' "Developer ID Application: Michael Cann (4DTAZSZL6B)" (CSSMERR_TP_CERT_REVOKED)\\n  2) ' + 'A'.repeat(40) + ' "' + (process.env.IDENTITY ?? 'Developer ID Application: Michael Cann (4DTAZSZL6B)') + '"\\n     2 valid identities found');
 if (tool === 'xcrun' && a[1] === 'submit') say(JSON.stringify({ id: 'sub-1', status: process.env.NOTARY ?? 'Accepted' }));
 if ((process.env.FAILS ?? '') === [tool, a[0], a[1]].join(' ')) process.exit(1);
 `;

@@ -14,7 +14,8 @@ that fails there's no Mac download for that release, never an unsigned one.
 
 The app has the hardened runtime Apple asks for, with two exceptions:
 
-- Both programs may load a library another team signed: Chromium, which the app
+- Both programs may load libraries this team didn't sign, unsigned ones included. That's
+  for Chromium, which the app
   downloads and checks against its own SHA-256 as it installs it
   (`desktop/core/src/web_runtime.rs`), not each time it loads it.
 - The web helper, which runs pages' JavaScript, may make code as it runs (JIT).
@@ -38,5 +39,6 @@ and an account gets five. Revoking one makes macOS refuse every app signed with 
 to replace one that's running out, make another and leave the old one be. A leaked one
 is what revoking is for.
 
-A fork signs with its own: set the environment up as above, and change `team` in
-`sign-mac-release.sh`.
+A fork signs with its own: set the environment up as above, change `team` (and
+`bundle_id`, if it has its own) in `sign-mac-release.sh`, and put its repo in
+`mac-release.yml`'s `github.repository` checks, which otherwise skip the whole thing.
