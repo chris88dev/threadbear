@@ -9,6 +9,8 @@ set -euo pipefail
 zip="${1:?usage: sign-mac-release.sh <unsigned zip> <output folder>}"
 out="${2:?usage: sign-mac-release.sh <unsigned zip> <output folder>}"
 : "${MAC_CERTIFICATE_P12:?}" "${MAC_CERTIFICATE_PASSWORD:?}" "${MAC_NOTARY_KEY:?}" "${MAC_NOTARY_KEY_ID:?}" "${MAC_NOTARY_ISSUER_ID:?}"
+# Still set here, but no longer handed to every program this runs.
+export -n MAC_CERTIFICATE_P12 MAC_CERTIFICATE_PASSWORD MAC_NOTARY_KEY MAC_NOTARY_KEY_ID MAC_NOTARY_ISSUER_ID
 # A certificate from any other team is refused below. A fork sets its own.
 team=4DTAZSZL6B
 bundle_id=com.mikerosoft.threadbear.desktop
@@ -17,8 +19,11 @@ here="$(cd "$(dirname "$0")" && pwd)"
 umask 077
 work="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/threadbear-sign.XXXXXX")"
 keychain="$work/signing.keychain-db"
+# Read before anything is changed, so a failure here can't end in cleanup
+# putting back an empty list.
+listed="$(security list-keychains -d user)"
 searched=()
-while IFS= read -r k; do searched+=("$k"); done < <(security list-keychains -d user | sed -E 's/^ *"//; s/"$//')
+while IFS= read -r k; do [ -z "$k" ] || searched+=("$k"); done <<< "$(sed -E 's/^ *"//; s/"$//' <<< "$listed")"
 cleanup() {
   security list-keychains -d user -s ${searched[@]+"${searched[@]}"} || true
   security delete-keychain "$keychain" 2>/dev/null || true

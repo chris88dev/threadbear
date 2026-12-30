@@ -14,6 +14,7 @@ const script = fileURLToPath(new URL('../../../desktop/scripts/sign-mac-release.
 const FAKE = `#!${process.execPath}
 const fs = require('fs'), path = require('path');
 const tool = path.basename(process.argv[1]), a = process.argv.slice(2);
+if (Object.keys(process.env).some((k) => k.startsWith('MAC_'))) fs.appendFileSync(process.env.CALLS, JSON.stringify(['LEAK', tool]) + '\\n');
 fs.appendFileSync(process.env.CALLS, JSON.stringify([tool, ...a]) + '\\n');
 const say = (s) => process.stdout.write(s + '\\n');
 if (tool === 'ditto' && a[0] === '-x') {
@@ -50,6 +51,7 @@ test('a signed Mac download only comes out when Apple and macOS accept it', { sk
     assert.ok(lines.some((l) => l[1] === 'delete-keychain'), 'the keychain is deleted');
     assert.deepEqual(lines.filter((l) => l[1] === 'list-keychains').at(-1)!.slice(-1), ['/Users/someone/My Keychains/login.keychain-db'], 'the search list is put back');
     assert.deepEqual(fs.readdirSync(temp), [], 'nothing is left in the temp folder');
+    assert.ok(!lines.some((l) => l[0] === 'LEAK'), 'the secrets are handed to no program through its environment');
     return { status: r.status, err: r.stderr, zip: fs.existsSync(path.join(out, 'threadbear-mac-arm64.zip')), lines };
   };
 

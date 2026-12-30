@@ -15,12 +15,15 @@ that fails there's no Mac download for that release, never an unsigned one.
 The app has the hardened runtime Apple asks for, with two exceptions:
 
 - Both programs may load a library another team signed: Chromium, which the app
-  downloads and checks against its own SHA-256 (`desktop/core/src/web_runtime.rs`).
+  downloads and checks against its own SHA-256 as it installs it
+  (`desktop/core/src/web_runtime.rs`), not each time it loads it.
 - The web helper, which runs pages' JavaScript, may make code as it runs (JIT).
 
 ## Setting it up
 
-The secrets are in a GitHub environment, `mac-release`, which gives them to main alone:
+The secrets are in a GitHub environment, `mac-release`. Its deployment rule must allow
+the branch `main` and nothing else (no tags, no patterns), as that is what keeps every
+other branch's workflows from them:
 
 | Secret | What it is |
 | --- | --- |

@@ -157,8 +157,16 @@ Rust toolchain. Downloaded copies have `build.json` `checkout` and `origin` clea
 ### Verify a downloaded Mac app
 
 The app is signed with Michael Cann's Apple Developer ID and notarized by Apple
-([mac-release-signing.md](mac-release-signing.md)), so macOS checks whose it is by itself
-and refuses a changed one. Releases before 2027 weren't, and macOS stops you opening them.
+([mac-release-signing.md](mac-release-signing.md)), so macOS opens it without a
+warning and refuses it if a file in it was changed. macOS would open another developer's
+notarized app as readily, so to be sure a copy is Mike's, check it's his team's:
+
+```sh
+codesign --verify --deep --strict -R='anchor apple generic and certificate leaf[subject.OU] = "4DTAZSZL6B"' Threadbear.app && echo "It's Mike's"
+```
+
+Older releases were signed without an Apple identity and fail that. Check those the way
+below, or take a newer one.
 
 To check where a download was built as well, install [GitHub CLI](https://cli.github.com/)
 and download the ZIP together with `threadbear-mac-arm64.provenance.json` and
