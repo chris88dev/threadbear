@@ -120,6 +120,30 @@ test("the Gradle wrapper's download is pinned by its digest", () => {
   assert.match(props, /^distributionSha256Sum=[0-9a-f]{64}$/m);
 });
 
+test('the Android build only takes the JDK, SDK, libraries and plugins it has hashes for', () => {
+  const android = (file: string) => fs.readFileSync(path.join(repoRoot, 'android-native', file), 'utf8');
+  const jobs = jobsOf(fs.readFileSync(path.join(workflowsDir, 'android.yml'), 'utf8'));
+  for (const name of ['check', 'apk']) {
+    const job = jobs.get(name)!;
+    assert.match(job, /toolchain\/install\.sh/, `${name} installs the pinned JDK and SDK`);
+    assert.doesNotMatch(job, /setup-java|sdkmanager/, `${name} takes neither by name alone`);
+    assert.match(job, /gradle-ci\.sh/);
+    assert.doesNotMatch(job, /gradlew|write-verification-metadata/, `${name} only runs Gradle through gradle-ci.sh, and never writes its own hashes`);
+  }
+  assert.match(android('gradle-ci.sh'), /--dependency-verification strict/);
+  assert.match(android('gradle-ci.sh'), /-Pandroid\.builder\.sdkDownload=false/);
+  for (const line of android('toolchain/pins.txt').split('\n').filter((l) => l && !l.startsWith('#'))) assert.match(line, /^[0-9a-f]{64} https:\/\/\S+$/);
+
+  const metadata = android('gradle/verification-metadata.xml');
+  assert.match(metadata, /<verify-metadata>true<\/verify-metadata>/);
+  assert.doesNotMatch(metadata, /<(trusted-artifacts|trusted-keys|ignored-keys)>/, 'nothing is let through without a hash');
+  const artifacts = metadata.split('<artifact ').slice(1);
+  assert.ok(artifacts.length > 500);
+  for (const a of artifacts) assert.match(a, /<sha256 value="[0-9a-f]{64}"/);
+  // A build records its own system's aapt2 alone, so the others get forgotten.
+  for (const system of ['linux', 'osx', 'windows']) assert.match(metadata, new RegExp(`name="aapt2-[^"]+-${system}\\.jar"`));
+});
+
 test('the Mac release publish job runs no actions, checks nothing out, and verifies the archive digest', () => {
   const jobs = jobsOf(fs.readFileSync(path.join(workflowsDir, 'mac-release.yml'), 'utf8'));
   const build = jobs.get('mac')!;
