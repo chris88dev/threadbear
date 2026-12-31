@@ -57,6 +57,7 @@ import type {
   ThreadSummary,
   TurnOutcome,
 } from './protocol.ts';
+import { CONNECTED_AGENT_PREFIX } from './connected-agent.ts';
 import { agentsStillWorking, ErrorCode, LIMITS, MISSING_LOGIN_PREFIX, PROTOCOL_VERSION, RpcError, sentByAgent } from './protocol.ts';
 import { cliName, providerName, providersForHello } from './providers.ts';
 import { unsupportedResetMessage } from './reset-hint.ts';
@@ -203,7 +204,7 @@ import { nestedPart, senderPrefix, type NestedPart } from './runner/nested.ts';
 import { FAR_REPORT } from './far-reports.ts';
 import { ceilingPart, type CeilingPart } from './runner/ceiling.ts';
 import { HELD_MAIL_MAX, mailPart, splitNotice, type MailPart } from './runner/mail.ts';
-import { heldMode, modeNewsLine, OUTSIDE_LIFTED_BY_MODE, outsidePart, type OutsidePart } from './runner/outside.ts';
+import { CONNECTED_AGENT_RULES, heldMode, modeNewsLine, OUTSIDE_LIFTED_BY_MODE, outsidePart, strictest, type OutsidePart } from './runner/outside.ts';
 import { coldCompactPart, compactionResult, type ColdCompactPart, type Precompact } from './runner/cold-compact.ts';
 import { COPIED_REFUSAL, neutraliseCopied, realCopy } from './real-copy.ts';
 import type { YearTokenAnswer, YearTokenParams } from './year-token-maker.ts';
@@ -3626,8 +3627,9 @@ export class Runner {
   // keeps what he typed. "Phone app", not "iPhone app": the origin doesn't say
   // which, and an Android phone (android-native/, or Keith's) sends the same.
   forAgent(msg: { text: string; origin?: MessageOrigin; beforeMessage?: true }): string {
-    if (msg.beforeMessage) return `${msg.text}\n\nThis ${msg.origin === 'schedule' ? 'reminder' : 'message'} was queued before a later message in this thread. Follow the later instructions, including any request to stop.`;
-    if (msg.origin !== 'phone') return msg.text;
+    const from = !msg.origin && msg.text.startsWith(CONNECTED_AGENT_PREFIX) ? `\n\n${CONNECTED_AGENT_RULES}` : '';
+    if (msg.beforeMessage) return `${msg.text}${from}\n\nThis ${msg.origin === 'schedule' ? 'reminder' : 'message'} was queued before a later message in this thread. Follow the later instructions, including any request to stop.`;
+    if (msg.origin !== 'phone') return `${msg.text}${from}`;
     const atMac = this.atMac?.();
     const where = atMac === true ? ', at the Mac' : atMac === false ? ', away from the Mac' : '';
     return `[Sent from the phone app${where}]\n${msg.text}`;
@@ -3708,7 +3710,7 @@ export class Runner {
     if (msg.outside) this.markOutside(st, msg.outside, msg.turnId);
     // Emails kept for its next message go with this one (deliver): one that
     // isn't Mike's starts held back as they reach the agent.
-    else if (!msg.byOwner && rec.heldMail?.length && rec.provider === 'claude' && !msg.text.trimStart().startsWith('/')) this.markOutside(st, 'email', msg.turnId);
+    else if (!msg.byOwner && rec.heldMail?.length && rec.provider === 'claude' && !msg.text.trimStart().startsWith('/')) this.markOutside(st, strictest(...rec.heldMail.map((m) => m.source ?? 'email')) ?? 'email', msg.turnId);
     // A retry's turn is as old as its turn.started, which is what the
     // transcript counts from.
     const startedAt = (existingStarted && Date.parse(existingStarted.ts)) || this.clock.now();
@@ -3719,8 +3721,10 @@ export class Runner {
     if (msg.persistentOnce) rt.turn.persistentOnce = true;
     if (msg.byOwner) rt.turn.byOwner = true;
     if (msg.outside) rt.turn.outside = msg.outside;
-    // Holds switched off: nothing this turn passes on is held (runner/outside.ts).
-    if ((msg.outside || rec.outside) && this.outsideHoldOn()) rt.turn.hadOutside = msg.outside ?? rec.outside!.source;
+    // Holds switched off: nothing this turn passes on is held, but for an
+    // agent's over MCP (runner/outside.ts).
+    const had = strictest(msg.outside, rec.outside?.source);
+    if (had && this.holdsBack(had)) rt.turn.hadOutside = had;
     const maintenance = /^\/(compact|clear)(?:\s|$)/i.exec(msg.text.trimStart());
     rt.turn.skipIdleCompaction = Boolean(maintenance);
     if (msg.origin === 'runner' && maintenance?.[1]?.toLowerCase() === 'compact') rt.turn.idleCompaction = true;
@@ -5322,7 +5326,7 @@ export class Runner {
     // rt.turn is still undefined — treat both as busy so markFinished /
     // startLabReview never fire over queued findings.
     const nextQueued = Boolean(rt.turn) || rec.queue.length > 0 || reviewDelivered;
-    const turnOutside = rec.outside?.source ?? turn.hadOutside;
+    const turnOutside = strictest(rec.outside?.source, turn.hadOutside);
     if (done && !finished && !turn.local && !nextQueued) rt.finishPending = { seq: ev.seq, turnId: turn.turnId, ...(turn.lastText !== undefined ? { lastText: turn.lastText } : {}), next: said?.next ?? [], ...(turnOutside ? { outside: turnOutside } : {}), ...(owed ? { owed } : {}) };
     let review = finished && !nextQueued && !this.hasPendingReview(rec) ? this.startLabReview(st, turn.turnId, turn.lastText, undefined, turnOutside) : undefined;
     if (!review && owed && finished && !nextQueued && !rec.labReviewOwed && !this.hasPendingReview(rec)) review = this.startLabReview(st, owed.turnId, owed.reply, owed.seq, owed.outside ?? turnOutside);

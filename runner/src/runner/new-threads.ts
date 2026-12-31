@@ -7,6 +7,8 @@ import type { RunnerPart } from './part.ts';
 import { SAMPLE_THREADS } from '../samples.ts';
 import type { Account, EffortLevel, ImageRef, MessageOrigin, PermissionMode, Provider, ThreadStartedBy, ThreadSummary } from '../protocol.ts';
 import { CARRY_ON_GONE, CARRY_ON_MOVING, ErrorCode, LIMITS, PERSISTENT_EFFORT, RpcError } from '../protocol.ts';
+import { withoutConnectedHeader } from '../connected-agent.ts';
+import { strictest } from './outside.ts';
 import type { CloudStart, ThreadRecord } from '../store.ts';
 import { expandHome, peekRunnerJson } from '../config.ts';
 import { isDirectory } from '../fsutil.ts';
@@ -61,7 +63,7 @@ function carryOnText(row: string, source: { id: string; title: string }): string
 // Where a carried-on thread starts: the source's main checkout, at the same
 // subfolder, when it has a worktree of its own (so a repo that asks for
 // worktrees gives the new one a fresh one), else the source's folder.
-function carryOnCwd(rec: ThreadRecord): string {
+export function carryOnCwd(rec: Pick<ThreadRecord, 'cwd' | 'worktree'>): string {
   const wt = rec.worktree;
   if (!wt?.mainCheckout) return rec.cwd;
   const rel = path.relative(wt.path, rec.cwd);
@@ -226,6 +228,8 @@ export const newThreadsPart = {
     // The pool the thread it comes from is kept on (Pool.keepThreads): a
     // follow-up, a review or a council's seat is too, wherever it runs.
     keptPoolId?: string;
+    // Its login isn't one Mike picked, so the next new thread doesn't start on it.
+    keepPick?: boolean;
   }, { probed }: { probed?: ReadonlySet<string> } = {}): { thread: ThreadSummary; turnId: string } {
     if (!params.text && !params.images?.length && !params.videos?.length) throw new RpcError(ErrorCode.badParams, 'text or images required');
     checkImages(params.images ?? []);
@@ -247,12 +251,12 @@ export const newThreadsPart = {
       this.holdTurns(st.rec.id, 'cloud');
     }
     if (spare) this.cli(st, { kind: 'claim', spare });
-    if (projectIds.length) this.projects!.changeMembership(st.rec.id, { add: projectIds, by: 'mike' });
+    if (projectIds.length) this.projects!.changeMembership(st.rec.id, { add: projectIds, by: params.outside ? 'agent' : 'mike' });
     const by = params.startedBy;
     // Started (or its schedule made or changed) by a thread outside content
     // holds back: it starts held back too (runner/outside.ts).
     const starters = [by?.threadId ?? (by?.kind === 'schedule' ? by.scheduledBy : undefined), ...(by?.kind === 'schedule' ? (by.editedBy ?? []) : [])];
-    const outside = params.outside ?? starters.map((id) => (id ? this.threads.get(id)?.rec.outside?.source : undefined)).find(Boolean);
+    const outside = strictest(params.outside, ...starters.map((id) => (id ? this.threads.get(id)?.rec.outside?.source : undefined)));
     const turnId = this.sendTo(st, params.text ?? '', params.images ?? [], {
       fastOnce: params.fastOnce, persistentOnce: params.persistentOnce,
       origin: params.origin, wakeReason: params.wakeReason, scheduleId: params.scheduleId,
@@ -271,7 +275,7 @@ export const newThreadsPart = {
     for (const text of params.fromMac?.note ? [...notes, params.fromMac.note] : notes) this.emit(st, { type: 'system.note', text }, st.rt.turn?.turnId ?? turnId);
     // Kept on show by its shape, as moveLogin's is (is_login_note).
     if (loginNote) this.emit(st, { type: 'system.note', text: loginNote, login: true }, st.rt.turn?.turnId ?? turnId);
-    if (!st.rec.titleSet && params.text?.trim()) void this.titleFromModel(st, params.text);
+    if (!st.rec.titleSet && params.text?.trim()) void this.titleFromModel(st, withoutConnectedHeader(params.text));
     return { thread: this.summary(st), turnId };
   },
 
@@ -496,7 +500,7 @@ export const newThreadsPart = {
     const permissionMode = params.permissionMode ?? this.cfg.defaults.permissionMode ?? 'full';
     const rec: ThreadRecord = {
       id,
-      title: params.title?.trim() ? cutSafely(params.title.trim(), 200) : titleFrom(params.text, !params.images?.length && params.videos?.length ? 'Video' : 'Image'),
+      title: params.title?.trim() ? cutSafely(params.title.trim(), 200) : titleFrom(withoutConnectedHeader(params.text), !params.images?.length && params.videos?.length ? 'Video' : 'Image'),
       titleSet: Boolean(params.title?.trim()),
       cwd,
       accountId,
