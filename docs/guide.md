@@ -5137,6 +5137,10 @@ Inbox on your phone.
 Once you've added another computer, so do your global `CLAUDE.md` and your
 memory notes, with known secrets masked, unless you switch off
 [Get this Mac's memory](#librarian) for it.
+An [agent outside Threadbear](#outside-agents) that you connect, an experiment
+that's off to start, can read the titles, folders and messages of your threads
+from that deployment, so what it reads goes to whoever makes that agent.
+Archived threads and ones in a private folder stay out.
 A thread you share can be read by anyone with its link, and only that thread.
 Its pictures are included unless you turn off Include pictures. The pictures are uploaded only while it's shared,
 and only real pictures from its own media folder: your attachments, the
