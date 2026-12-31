@@ -172,8 +172,16 @@ export const outsidePart = {
    */
   agentWroteHere(this: Runner, st: ThreadState): boolean {
     if (!heldWhatever(st.rec.outside?.source)) return false;
+    // From the end, as it's nearly always in the last turn.
     const log = this.store.log(st.rec.id);
-    return log.read(1, log.lastSeq).some((e) => e.type === 'user.message' && connectedAgentName(e.text) !== undefined);
+    for (let to = log.lastSeq; to >= log.firstSeq; to -= 200) {
+      for (const e of log.read(Math.max(log.firstSeq, to - 199), to).reverse()) {
+        if (e.type !== 'user.message') continue;
+        if (connectedAgentName(e.text) !== undefined) return true;
+        if (fromMike(e.text, e)) return false;
+      }
+    }
+    return false;
   },
 
   dropShut(this: Runner, st: ThreadState, msg: { text: string; seq?: number; turnId?: string }, why: 'off' | 'closed'): void {

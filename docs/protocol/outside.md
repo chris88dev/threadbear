@@ -263,9 +263,12 @@ starts one, the runner looks at every folder that thread or place is judged by
 from an answer it kept, and starts a new thread where its folder really leads. A
 thread nobody writes to goes by an answer up to half an hour old, so its row can
 stay on offer that long after a link is pointed somewhere else, one in its path
-or a private folder that's a link itself; marking a folder private counts at once
-in the app, and within a minute written straight into runner.json, as the switch
-does (each heartbeat looks again: `markOffered`). A thread that isn't on offer is
+or a private folder that's a link itself. Marking a folder private in the app
+counts at once, save for a thread a runner before this one is still finishing:
+its row says so with its next change there, or once it's handed over. Written
+straight into runner.json a private folder counts from the runner's next start,
+as it does for everything else; the switch itself counts within a minute (each
+heartbeat looks again: `markOffered`). A thread that isn't on offer is
 answered as one that isn't there, on a computer that's off or behind too.
 
 An archived thread isn't on offer, so one that such an agent has written in

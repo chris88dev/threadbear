@@ -1912,6 +1912,46 @@ test('the backend hears whether outside agents are on here and which threads the
   }
 });
 
+test('a thread taken off offer while its row waits behind an earlier batch goes up again without it', async () => {
+  const outside: { on: boolean; offers: Record<string, string>; took: unknown[] } = { on: true, offers: {}, took: [] };
+  let holding = false;
+  let release: (() => void) | undefined;
+  const { h, sync, calls } = setupFull({
+    apiVersion: BACKEND_API_VERSION,
+    outside,
+    hold: (fn) => (holding && fn === 'sync:upsertThreads' && !release ? new Promise<void>((r) => (release = r)) : undefined),
+  });
+  const ids = Array.from({ length: SYNC_BATCH + 1 }, (_, i) => h.runner.create({ text: `thread ${i}`, cwd: h.cfg.defaults.cwd, accountId: 'claude-3' }).thread.id);
+  const sent = () => calls.filter((c) => c.fn === 'sync:upsertThreads').map((c) => c.args.threads as ThreadDoc[]);
+  const offer = async (to: string[]) => {
+    outside.offers = Object.fromEntries(to.map((id) => [id, '/w/shop']));
+    (sync as unknown as { onNotification: (n: unknown) => void }).onNotification({ method: 'settings.updated', params: { settings: {} } });
+    await tick();
+    h.clock.advance(3000);
+    await tick();
+  };
+  sync.start();
+  await offer([]);
+  await sync.flushNow();
+  holding = true;
+  await offer(ids);
+  await tick(10);
+  assert.ok(release, 'the first batch is on its way');
+  const first = new Set(sent().at(-1)!.map((t) => t.threadId));
+  const later = ids.find((id) => !first.has(id))!;
+  assert.ok(later);
+  // Its folder made private meanwhile: back to the row the backend has.
+  await offer(ids.filter((id) => id !== later));
+  release!();
+  await tick(10);
+  // At once, not held back as a change of preview is.
+  h.clock.advance(SYNC_COALESCE_MS);
+  await tick(10);
+  assert.equal(sent().flat().findLast((t) => t.threadId === later)!.offered, undefined);
+  assert.ok(sent().flat().findLast((t) => t.threadId === ids.find((id) => first.has(id)))!.offered);
+  await sync.stop();
+});
+
 test("a message from an outside agent is a command of its own, answered with what became of it, and never the user's send", async () => {
   const outside = { on: true, offers: {}, took: [] as unknown[] };
   const { sync, push, calls, applied } = setupFull({ outside });

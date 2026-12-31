@@ -658,6 +658,11 @@ test('a thread an agent outside Threadbear wrote in stays, so it can read the re
   h.runner.send(started, 'And the lint');
   finish(h, started);
   await until(() => Boolean(h.runner.get(started).archivedAt), 'the thread archived');
+  // Nor does its hold coming back with another thread's report count as the agent's.
+  h.runner.update({ threadId: started, archived: false });
+  h.runner.threads.get(started)!.rec.outside = { source: 'mcp', since: new Date(h.clock.now()).toISOString() };
+  assert.equal(h.runner.agentWroteHere(h.runner.threads.get(started)!), false);
+  assert.equal(h.runner.agentWroteHere(h.runner.threads.get(helper)!), true);
   // One started by a held thread carries its hold and not the agent's words.
   const passed = h.runner.create({ text: 'Look at the logs', accountId: 'claude-main', outside: 'mcp', startedBy: { kind: 'thread', label: 'Agent', threadId: helper } }).thread.id;
   finish(h, passed);

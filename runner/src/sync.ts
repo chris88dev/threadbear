@@ -2505,7 +2505,13 @@ export class ConvexSync {
   // clear them all, a share link writeRowNow had on its way among them, and
   // Stop sharing straight after looked like nothing new, so the link stayed
   // public (Daybreak, 6 Nov).
-  private writing = new Map<string, { digest: string; by: symbol }>();
+  private writing = new Map<string, { digest: string; steady: string; by: symbol }>();
+  // The rows a flush has taken that are still behind its earlier batches: a
+  // change meanwhile is weighed against these too (mark). Against what the
+  // mirror has, one back to that was dropped as nothing new, and the row then
+  // went up with what it had changed from: a thread made private while it
+  // waited stayed on offer to agents outside (Codex's review, 31 Dec 2026).
+  private batched = new Map<string, ThreadDoc>();
   private seeded = false;
   // The mirror's shared rows are checked against this runner's threads
   // (reconcileShares) on every start, cached or not, and every
@@ -4882,7 +4888,8 @@ export class ConvexSync {
     const end = this.lastEnd(t);
     const now = this.deps.clock.now();
     const v = this.backendApiVersion ?? 0;
-    const have = this.writing.get(t.id)?.digest ?? this.sent.get(t.id);
+    const going = this.onItsWay(t.id, v, now);
+    const have = going?.digest ?? this.sent.get(t.id);
     const parsed = parseDigest(have);
     // An already-synced archived thread's schema omits earliestSeq, so skip
     // opening its event log unless the projected row actually changed.
@@ -4952,7 +4959,7 @@ export class ConvexSync {
     // for the first time can still quote what its folder holds.
     if (t.archivedAt) this.scrubber.known.noteFolder(t.cwd, true);
     const last = this.lastWrite.get(t.id);
-    if (!this.dirty.has(t.id) && last && now - last.at < PREVIEW_HOLD_MS && last.steady === steadyDigest(row)) {
+    if (!this.dirty.has(t.id) && last && now - last.at < PREVIEW_HOLD_MS && (going?.steady ?? last.steady) === steadyDigest(row)) {
       this.held.set(t.id, { doc, due: last.at + PREVIEW_HOLD_MS });
       this.armHeld();
       return;
@@ -5336,7 +5343,7 @@ export class ConvexSync {
       // As a flush's batch is: a change while it's on its way is weighed
       // against this row, not the one before, or one back to that (a share
       // stopped again at once) was dropped as nothing new.
-      this.writing.set(threadId, { digest: rowDigest(row, v).entry, by: me });
+      this.writing.set(threadId, { digest: rowDigest(row, v).entry, steady: steadyDigest(row), by: me });
       this.linkOnItsWay(row);
       const left = this.noteSkipped('sync:upsertThreads', await this.post('mutation', 'sync:upsertThreads', { key: this.deps.key, threads: [row] }));
       // Left out (over what a runner key may write, its id's rows still
@@ -5397,6 +5404,14 @@ export class ConvexSync {
     if (went === 'failed') throw new Error("the thread's row didn't go up");
     const listed = await this.index?.writeNow(() => this.getThread(threadId));
     return went === 'sent' && listed !== false;
+  }
+
+  // The row that will be the mirror's once what's going up has landed, if one is.
+  private onItsWay(threadId: string, v: number, now: number): { digest: string; steady: string } | undefined {
+    const doc = this.writing.has(threadId) ? undefined : this.batched.get(threadId);
+    if (!doc) return this.writing.get(threadId);
+    const row = forBackend(doc, v, now);
+    return { digest: rowDigest(row, v).entry, steady: steadyDigest(row) };
   }
 
   private doneWriting(threadId: string, by: symbol): void {
@@ -5700,14 +5715,16 @@ export class ConvexSync {
       // share or woke was held back from an older backend goes again once
       // it's new enough (sawBackend).
       const v = this.backendApiVersion ?? 0;
+      for (const d of docs) this.batched.set(d.threadId, d);
       for (let i = 0; i < docs.length; i += SYNC_BATCH) {
         // Not a thread that moved away since the flush began, as an earlier
         // batch was going up: its row is the other runner's now, and the
         // owner key's write would take it back (Codex's review, 19 Nov).
         const batch = docs.slice(i, i + SYNC_BATCH).filter((d) => !this.deps.movedAway?.(d.threadId)).map((d) => forBackend(d, v, this.deps.clock.now()));
+        for (const d of docs.slice(i, i + SYNC_BATCH)) this.batched.delete(d.threadId);
         if (!batch.length) continue;
         for (const d of batch) {
-          this.writing.set(d.threadId, { digest: rowDigest(d, v).entry, by: me });
+          this.writing.set(d.threadId, { digest: rowDigest(d, v).entry, steady: steadyDigest(d), by: me });
           this.linkOnItsWay(d);
         }
         unsure = batch.map((d) => d.threadId);
@@ -5839,6 +5856,7 @@ export class ConvexSync {
       // not here any more keeps its row as it was, for the retry.
       // Only this flush's: another writer's may be on its way (above).
       for (const d of docs) this.doneWriting(d.threadId, me);
+      this.batched.clear();
       // A batch whose write failed may have landed all the same, so what the
       // mirror has of those is no longer known: each is written again as it
       // is now, even if that's back to what was sent before.
@@ -6684,8 +6702,8 @@ export class ConvexSync {
       (r) => {
         if (!this.backendHeard && this.startupHeartbeatRetryMs > 1000) this.deps.log.info('convex startup heartbeat recovered');
         this.sawBackend(r);
-        // Each time, as nothing says when runner.json is edited by hand or a
-        // folder's link is pointed somewhere else.
+        // Each time, as nothing says when the switch is set by hand in
+        // runner.json or a folder's link is pointed somewhere else.
         if (this.running) this.markOffered();
         this.startupHeartbeatRetryMs = 1000;
         // The first one can't say it, not knowing the backend's version yet.
