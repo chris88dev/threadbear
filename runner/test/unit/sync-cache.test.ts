@@ -1149,6 +1149,52 @@ test('a kept thread with no head noted has its whole history sent when it comes 
   await next.stop();
 });
 
+// From Codex's review (31 Dec 2026): pruned with only the few threads left as
+// it handed over, the mirror lost every other thread's rows and messages.
+test('a full write still going as its release hands over prunes nothing', async () => {
+  const s = setup();
+  const t = s.h.runner.create({ text: 'one', cwd: s.h.cfg.defaults.cwd, accountId: 'claude-3' }).thread;
+  let release = () => {};
+  s.holdUpsert.value = new Promise<void>((r) => (release = r));
+  const old = s.make();
+  old.start();
+  await settle();
+  const flushing = old.flushNow();
+  await settle();
+  assert.equal(s.named('sync:upsertThreads').length, 1);
+  const stopping = old.stop();
+  await s.h.runner.letGo(s.h.runner.threads.get(t.id)!);
+  release();
+  await flushing;
+  await stopping;
+  assert.deepEqual(s.named('sync:prune'), []);
+});
+
+// The thread that's taken out is still noted when the runner is stopped first.
+test('a thread removed as the runner stops is taken off the list of sent histories', async () => {
+  const s = setup();
+  const t = s.h.runner.create({ text: 'one', cwd: s.h.cfg.defaults.cwd, accountId: 'claude-3' }).thread;
+  await firstStart(s);
+  const state = path.join(path.dirname(s.cachePath), 'sync-state.json');
+  assert.match(fs.readFileSync(state, 'utf8'), new RegExp(t.id));
+  const sync = s.make();
+  sync.start();
+  await settle();
+  s.h.clock.advance(SETTLE_MS);
+  await settle();
+  await sync.flushNow();
+  let release = () => {};
+  s.holdRemove.value = new Promise<void>((r) => (release = r));
+  s.h.runner.delete(t.id);
+  const flushing = sync.flushNow();
+  await settle();
+  const stopping = sync.stop();
+  release();
+  await flushing;
+  await stopping;
+  assert.doesNotMatch(fs.readFileSync(state, 'utf8'), new RegExp(t.id));
+});
+
 // From Codex's review of that fix: where the gap starts was kept only in
 // memory, and the file saved the head its live messages had moved on to,
 // so a second restart before the thread came across lost the gap.

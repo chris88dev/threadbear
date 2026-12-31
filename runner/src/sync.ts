@@ -2879,7 +2879,6 @@ export class ConvexSync {
   // says bye, so the phone shows it offline now.
   async stop(opts: { bye?: boolean } = {}): Promise<void> {
     if (!this.running) return;
-    if (this.filledChanged) this.saveFilled();
     this.running = false;
     this.deps.use?.save();
     this.unsub?.();
@@ -4773,9 +4772,8 @@ export class ConvexSync {
     this.imagesDue.delete(threadId);
     this.imagesDrop.delete(threadId);
     this.pendingImages = this.pendingImages.filter((i) => i.threadId !== threadId);
-    // Back here some day, it needs its whole history: moving clears what was up.
-    this.filledThreads().delete(threadId);
-    this.filledChanged = true;
+    // Back here some day, its whole history goes again, whatever the move left up.
+    this.unfill(threadId);
   }
 
   // Everything this runner keeps about a thread's row and what's queued for
@@ -5201,7 +5199,9 @@ export class ConvexSync {
     this.threadSchemas.clear();
     this.heads.clear();
     this.arrivedFrom.clear();
-    this.unfillWithoutHead();
+    // Nor any history, whatever a flush sent before this was heard.
+    this.filled = new Set();
+    this.saveFilled();
     this.lastWrite.clear();
     this.projectsSent = undefined;
     this.accountsSent = undefined;
@@ -5226,7 +5226,10 @@ export class ConvexSync {
   // Only once a full write has finished: before that, what's been sent isn't
   // all of what the mirror should have.
   private saveCache(): void {
-    if (this.filledChanged) this.saveFilled();
+    // The heads wait for it: one noted for a thread the file still wrongly says
+    // is all up would hide what's missing before it from the next start.
+    if (this.unfilled.size) this.saveFilled();
+    if (this.unfilled.size) return;
     const file = this.deps.cachePath;
     const url = this.deps.config.url;
     if (!file || !url || !this.cacheChanged || this.full) return;
@@ -5685,11 +5688,11 @@ export class ConvexSync {
           this.removing.delete(id);
           this.removedFromFile.delete(id);
           // Its messages went with it: one that turns up again gets its whole history.
-          this.filledThreads().delete(id);
-          this.filledChanged = true;
+          this.unfill(id);
           this.linkSent.delete(id);
           this.heldForRow.delete(id);
         }
+        if (!this.running) this.saveFilled();
         this.noteSent();
       }
       for (const name of lists) {
@@ -5720,6 +5723,9 @@ export class ConvexSync {
       }
       // Projects' pictures.
       if (this.picturesDue && (this.backendApiVersion ?? 0) >= ICONS_API_VERSION) await this.sendPictures();
+      // Not once stopped: its threads are being let go, and a prune with only
+      // those left would take the others' rows from the next release.
+      if (this.full && !this.running) return;
       if (this.full) {
         // And those finishing on the release before: their rows aren't stale.
         const keep = [...new Set([...this.allIds(), ...(this.deps.elsewhereIds?.() ?? [])])];
@@ -6343,8 +6349,15 @@ export class ConvexSync {
   // Which threads' whole history is up on this deployment, from statePath
   // ({ histories: { [url]: threadId[] } }); kept in memory once read.
   private filled?: Set<string>;
-  // Threads taken out of it since it was last written: written with the cache (noteSent).
-  private filledChanged = false;
+  // Threads taken out of it, till the file says so too (saveFilled).
+  private unfilled = new Set<string>();
+
+  // Its whole history goes again, if it's ever here. Never reads the file, so
+  // it's safe outside a flush.
+  private unfill(id: string): boolean {
+    this.unfilled.add(id);
+    return this.filled?.delete(id) ?? false;
+  }
 
   private filledThreads(): Set<string> {
     if (this.filled) return this.filled;
@@ -6361,7 +6374,7 @@ export class ConvexSync {
         if (code !== undefined && code !== 'ENOENT') throw e;
       }
     }
-    this.filled = new Set(ids);
+    this.filled = new Set(ids.filter((id) => !this.unfilled.has(id)));
     this.unfillWithoutHead();
     return this.filled;
   }
@@ -6370,14 +6383,17 @@ export class ConvexSync {
   // writes meanwhile starts (arrivedFrom): its whole history goes when it
   // comes across, or that gap would be missed.
   private unfillWithoutHead(): void {
-    for (const id of this.deps.elsewhereIds?.() ?? []) if (!this.heads.has(id) && this.filled?.delete(id)) this.filledChanged = true;
+    for (const id of this.deps.elsewhereIds?.() ?? []) if (!this.heads.has(id) && this.filled?.has(id)) this.unfill(id);
   }
 
   // After the append that carried them went through.
   private markFilled(threadIds: string[]): void {
     if (!threadIds.length) return;
     const filled = this.filledThreads();
-    for (const id of threadIds) filled.add(id);
+    for (const id of threadIds) {
+      filled.add(id);
+      this.unfilled.delete(id);
+    }
     this.saveFilled();
   }
 
@@ -6389,9 +6405,9 @@ export class ConvexSync {
     let had = false;
     for (const id of threadIds) {
       this.heldForRow.add(id);
-      if (filled.delete(id)) had = true;
+      if (filled.has(id) && this.unfill(id)) had = true;
     }
-    if (had) this.saveFilled(threadIds);
+    if (had) this.saveFilled();
     this.deps.log.info('convex sync: messages wait for their thread\'s share link to be written', { threads: threadIds.length });
     this.armRowRetry();
   }
@@ -6418,22 +6434,24 @@ export class ConvexSync {
 
   private markUnfilled(threadIds: string[]): void {
     const filled = this.filledThreads();
-    const had = threadIds.filter((id) => filled.delete(id));
+    const had = threadIds.filter((id) => filled.has(id) && this.unfill(id));
     for (const id of threadIds) this.closedHistories.add(id);
     // The timer the closed answer set may have fired already, in a long flush.
     if (threadIds.length) this.retryClosedLater();
-    if (had.length) this.saveFilled(had);
+    if (had.length) this.saveFilled();
   }
 
-  // `gone`: threads just found not to be all up.
-  private saveFilled(gone: string[] = []): void {
-    if (!this.deps.statePath) return;
+  private saveFilled(): void {
+    if (!this.deps.statePath) {
+      this.unfilled.clear();
+      return;
+    }
     // Stopped, with a flush still finishing: the file is the next release's
     // now, and this one's threads are being let go. It may still take a thread
     // out, never say what's up. Writing it with only the threads it had left
     // made the next release send every history again (the likely cause of 29 Dec
     // 2026, when about 700,000 messages went up a second time).
-    if (!this.running && !gone.length) return;
+    if (!this.running && !this.unfilled.size) return;
     try {
       const url = this.deps.config.url ?? '';
       let histories: Record<string, string[]> = {};
@@ -6450,9 +6468,9 @@ export class ConvexSync {
         // here, or still finishing on the release before.
         const live = new Set([...this.allIds(), ...(this.deps.elsewhereIds?.() ?? [])]);
         ids = [...this.filledThreads()].filter((id) => live.has(id));
-      } else ids = (histories[url] ?? []).filter((id) => !gone.includes(id));
+      } else ids = (histories[url] ?? []).filter((id) => !this.unfilled.has(id));
       atomicWriteFileSync(this.deps.statePath, JSON.stringify({ histories: { ...histories, [url]: ids } }, null, 2) + '\n');
-      this.filledChanged = false;
+      this.unfilled.clear();
     } catch (e) {
       this.deps.log.warn('could not record which histories are up', { error: String(e) });
     }
