@@ -294,7 +294,9 @@ dropped. One still queued behind a turn that a stop of the runner cuts isn't
 sent, as nobody's is: its words are in the note the next start leaves
 (updates.md, "Handovers"). What a held thread itself says to others still goes, held.
 A disconnect doesn't reach that far: the runner isn't told of one, so what it
-has taken still runs.
+has taken still runs. Nor does a private folder added to a project while an older
+runner finishes its last turns: it goes by the project's folders as they were at
+the handover, for a message it had already taken.
 
 **On to another runner.** A held thread's words carry `outside: "mcp"` to other
 threads as an email's do. A runner from before API 203 would take that mark for

@@ -12,6 +12,7 @@ import { FakeAccounts, makeHarness, tmpDir, withCodex } from '../helpers/fakes.t
 import { PATIENCE_MS } from '../helpers/patience.ts';
 import { OUTSIDE_SEND_REASON, OUTSIDE_TB_REASON } from '../../src/adapters/claude/adapter.ts';
 import { SessionNotFoundError } from '../../src/adapters/types.ts';
+import { PLAN_GO_AHEAD } from '../../src/runner/approvals.ts';
 import { FolderPrivacy } from '../../src/archive-search.ts';
 import { FakeClock } from '../../src/clock.ts';
 import { agentName, connectedHeader } from '../../src/connected-agent.ts';
@@ -806,6 +807,30 @@ test("outside agents: what else was sent into a turn one started isn't lost when
     await h.finish(id);
     assert.deepEqual(h.runner.threads.get(id)!.rec.queue, []);
   }
+});
+
+// Codex's fourth review: approving a plan isn't writing here (runner/approvals.ts), said again or not.
+test("outside agents: a plan approved into a turn that's refused goes again without lifting the hold", async () => {
+  const h = setup();
+  const id = await h.thread();
+  await h.say(id, 'Plan it');
+  await until(() => h.sent(id).some((t) => t.includes('Plan it')), 'the first');
+  await h.finish(id);
+  const { rec } = h.runner.threads.get(id)!;
+  assert.equal(rec.outside?.source, 'mcp');
+  h.runner.releaseSession(h.runner.threads.get(id)!);
+  rec.openPlan = 'tu-plan';
+  await h.say(id, 'Ship it');
+  await until(() => h.sent(id).some((t) => t.includes('Ship it')), 'the message');
+  const gone = h.session(id);
+  h.runner.approvePlan({ threadId: id, itemId: 'tu-plan' });
+  assert.deepEqual(rec.queue, [], 'sent into it, not queued');
+  h.flip({ on: false });
+  gone.sink.exited(new SessionNotFoundError('gone'));
+  await until(() => h.session(id) !== gone && h.sent(id).filter((t) => t.includes(PLAN_GO_AHEAD)).length === 2, 'the plan again');
+  assert.ok(!h.session(id).sent.some((m) => String((m as { text: string }).text).includes('Ship it')));
+  assert.equal(h.runner.get(id).outside?.source, 'mcp');
+  assert.equal(h.session(id).opts.permissionMode, 'auto');
 });
 
 test("outside agents: a CLI that already has the user's words goes on with them when the agent's are refused", async () => {

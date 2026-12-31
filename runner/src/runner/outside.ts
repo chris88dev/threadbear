@@ -236,7 +236,8 @@ export const outsidePart = {
   // What else was sent into the turn of a message refused so (the user's own
   // words, say) isn't refused with it. With no CLI it's back in the queue, to
   // go next, each as its own turn. A CLI that's running has it already, so the
-  // turn goes on with that: true.
+  // turn goes on with that: true. A row doesn't say whether it lifts a hold (a
+  // plan he approved doesn't, and reads as his), but the turn does.
   restGoesOn(this: Runner, st: ThreadState, msg: QueuedSend, why: 'off' | 'closed'): boolean {
     const { rec, rt } = st;
     const turn = rt.turn!;
@@ -252,7 +253,7 @@ export const outsidePart = {
       const e = this.store.log(rec.id).read(seq, seq)[0];
       if (e?.type !== 'user.message') return [];
       const { text, images, videos, origin, notOwner, answers, scheduleId } = e;
-      return [{ turnId, text, images, videos, origin, notOwner, answers, scheduleId, ceiling: turn.ceilings?.get(turnId), ...(fromMike(text, e) ? { byOwner: true as const } : {}) }];
+      return [{ turnId, text, images, videos, origin, notOwner, answers, scheduleId, ceiling: turn.ceilings?.get(turnId), ...(turn.byOwner && fromMike(text, e) ? { byOwner: true as const } : {}) }];
     }));
     return false;
   },
