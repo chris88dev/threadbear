@@ -2059,11 +2059,14 @@ export const heartbeat = mutation({
     // The authenticated runner can still idle when Fly access expires.
     const cloudIdle: { machineId: string; seconds: number; changing?: true } | undefined = !caller.owner && grant?.runnerId === runner.runnerId && caller.keyId === grant.keyId
       // One that's to be moved goes to sleep as soon as it's quiet, as it's moved then.
-      ? { machineId: grant.machineId, seconds: booting && movable(booting) ? 10 : Number.isInteger(seconds) && seconds >= 10 && seconds <= 7200 ? seconds : 300, ...(grant.updating ? { changing: true } : {}) }
+      ? { machineId: grant.machineId, seconds: host && movable(host) ? 10 : Number.isInteger(seconds) && seconds >= 10 && seconds <= 7200 ? seconds : 300, ...(grant.updating ? { changing: true } : {}) }
       : undefined;
-    if (cloudIdle && existing && existing.startedAt !== runner.startedAt) await askAgain(ctx, Date.now());
+    if (cloudIdle && existing && existing.startedAt !== runner.startedAt) {
+      await askAgain(ctx, Date.now());
+      host = await ctx.db.query('cloudHosts').first();
+    }
     // Not for ever, if that broke: Cloud stays up until it's told.
-    if (cloudIdle && ((await ctx.db.query('cloudHosts').first())?.askingAgain ?? 0) > Date.now() - 10 * 60_000) cloudIdle.changing = true;
+    if (cloudIdle && (host?.askingAgain ?? 0) > Date.now() - 10 * 60_000) cloudIdle.changing = true;
     if (grant && cloudIdle && grant.expiresAt > row.lastSeenAt) {
       const identity = { machineId: grant.machineId, keyId: grant.keyId };
       const boot = !existing?.lastSeenAt || existing.startedAt !== runner.startedAt;

@@ -1119,6 +1119,36 @@ test('a thread that moved away and came back has its whole history sent', async 
   await back.stop();
 });
 
+// From Gemini's and Codex's reviews (31 Dec 2026): a thread the file says is up
+// but with no head noted would lose what it wrote on the release before.
+test('a kept thread with no head noted has its whole history sent when it comes across', async () => {
+  const s = setup();
+  const t = s.h.runner.create({ text: 'just begun', cwd: s.h.cfg.defaults.cwd, accountId: 'claude-3' }).thread;
+  await firstStart(s);
+  const cache = JSON.parse(fs.readFileSync(s.cachePath, 'utf8'));
+  delete cache.heads[t.id];
+  fs.writeFileSync(s.cachePath, JSON.stringify(cache));
+  s.h.runner.send(t.id, 'written during the handover');
+  await settle();
+  await s.h.runner.letGo(s.h.runner.threads.get(t.id)!);
+  s.elsewhere.add(t.id);
+  s.calls.length = 0;
+  const next = s.make();
+  next.start();
+  await settle();
+  s.h.clock.advance(SETTLE_MS);
+  await settle();
+  await next.flushNow();
+  s.elsewhere.delete(t.id);
+  s.h.runner.adopt(t.id);
+  s.h.clock.advance(2000);
+  await settle();
+  await next.flushNow();
+  const sent = s.named('sync:appendMessages').flatMap((c) => c.args.messages as { threadId: string; text: string }[]).map((m) => m.text);
+  assert.ok(sent.includes('just begun') && sent.includes('written during the handover'), JSON.stringify(sent));
+  await next.stop();
+});
+
 // From Codex's review of that fix: where the gap starts was kept only in
 // memory, and the file saved the head its live messages had moved on to,
 // so a second restart before the thread came across lost the gap.

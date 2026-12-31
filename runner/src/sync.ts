@@ -2879,6 +2879,7 @@ export class ConvexSync {
   // says bye, so the phone shows it offline now.
   async stop(opts: { bye?: boolean } = {}): Promise<void> {
     if (!this.running) return;
+    if (this.filledChanged) this.saveFilled();
     this.running = false;
     this.deps.use?.save();
     this.unsub?.();
@@ -4772,8 +4773,9 @@ export class ConvexSync {
     this.imagesDue.delete(threadId);
     this.imagesDrop.delete(threadId);
     this.pendingImages = this.pendingImages.filter((i) => i.threadId !== threadId);
-    this.forgetFilled(threadId);
-    this.saveFilled();
+    // Back here some day, it needs its whole history: moving clears what was up.
+    this.filledThreads().delete(threadId);
+    this.filledChanged = true;
   }
 
   // Everything this runner keeps about a thread's row and what's queued for
@@ -5199,6 +5201,7 @@ export class ConvexSync {
     this.threadSchemas.clear();
     this.heads.clear();
     this.arrivedFrom.clear();
+    this.unfillWithoutHead();
     this.lastWrite.clear();
     this.projectsSent = undefined;
     this.accountsSent = undefined;
@@ -5223,6 +5226,7 @@ export class ConvexSync {
   // Only once a full write has finished: before that, what's been sent isn't
   // all of what the mirror should have.
   private saveCache(): void {
+    if (this.filledChanged) this.saveFilled();
     const file = this.deps.cachePath;
     const url = this.deps.config.url;
     if (!file || !url || !this.cacheChanged || this.full) return;
@@ -5680,11 +5684,12 @@ export class ConvexSync {
           removedNow.add(id);
           this.removing.delete(id);
           this.removedFromFile.delete(id);
-          this.forgetFilled(id);
+          // Its messages went with it: one that turns up again gets its whole history.
+          this.filledThreads().delete(id);
+          this.filledChanged = true;
           this.linkSent.delete(id);
           this.heldForRow.delete(id);
         }
-        this.saveFilled();
         this.noteSent();
       }
       for (const name of lists) {
@@ -6338,38 +6343,41 @@ export class ConvexSync {
   // Which threads' whole history is up on this deployment, from statePath
   // ({ histories: { [url]: threadId[] } }); kept in memory once read.
   private filled?: Set<string>;
-  // Taken out of the file though the thread isn't here (removed, or moved away).
-  private takenOut = new Set<string>();
+  // Threads taken out of it since it was last written: written with the cache (noteSent).
+  private filledChanged = false;
 
   private filledThreads(): Set<string> {
     if (this.filled) return this.filled;
     let ids: string[] = [];
     if (this.deps.statePath) {
       try {
-        const state = JSON.parse(fs.readFileSync(this.deps.statePath, 'utf8')) as { histories?: Record<string, string[]> };
-        ids = state.histories?.[this.deps.config.url ?? ''] ?? [];
-      } catch {
-        // none yet
+        const state = JSON.parse(fs.readFileSync(this.deps.statePath, 'utf8')) as { histories?: Record<string, string[]> } | null;
+        const listed = state?.histories?.[this.deps.config.url ?? ''];
+        if (Array.isArray(listed)) ids = listed;
+      } catch (e) {
+        // None yet, or not JSON. One that just can't be read now is tried again
+        // with the next flush: taken as empty, every history would go again.
+        const code = (e as NodeJS.ErrnoException).code;
+        if (code !== undefined && code !== 'ENOENT') throw e;
       }
     }
     this.filled = new Set(ids);
+    this.unfillWithoutHead();
     return this.filled;
   }
 
-  // Its messages went with its row: one that turns up again gets its whole history.
-  private forgetFilled(id: string): void {
-    this.filledThreads().delete(id);
-    this.takenOut.add(id);
+  // A thread still on the release before, with no head to say where what it
+  // writes meanwhile starts (arrivedFrom): its whole history goes when it
+  // comes across, or that gap would be missed.
+  private unfillWithoutHead(): void {
+    for (const id of this.deps.elsewhereIds?.() ?? []) if (!this.heads.has(id) && this.filled?.delete(id)) this.filledChanged = true;
   }
 
   // After the append that carried them went through.
   private markFilled(threadIds: string[]): void {
     if (!threadIds.length) return;
     const filled = this.filledThreads();
-    for (const id of threadIds) {
-      filled.add(id);
-      this.takenOut.delete(id);
-    }
+    for (const id of threadIds) filled.add(id);
     this.saveFilled();
   }
 
@@ -6383,7 +6391,7 @@ export class ConvexSync {
       this.heldForRow.add(id);
       if (filled.delete(id)) had = true;
     }
-    if (had) this.saveFilled();
+    if (had) this.saveFilled(threadIds);
     this.deps.log.info('convex sync: messages wait for their thread\'s share link to be written', { threads: threadIds.length });
     this.armRowRetry();
   }
@@ -6414,31 +6422,37 @@ export class ConvexSync {
     for (const id of threadIds) this.closedHistories.add(id);
     // The timer the closed answer set may have fired already, in a long flush.
     if (threadIds.length) this.retryClosedLater();
-    if (had.length) this.saveFilled();
+    if (had.length) this.saveFilled(had);
   }
 
-  private saveFilled(): void {
-    const filled = this.filledThreads();
+  // `gone`: threads just found not to be all up.
+  private saveFilled(gone: string[] = []): void {
     if (!this.deps.statePath) return;
+    // Stopped, with a flush still finishing: the file is the next release's
+    // now, and this one's threads are being let go. It may still take a thread
+    // out, never say what's up. Writing it with only the threads it had left
+    // made the next release send every history again (the likely cause of 29 Dec
+    // 2026, when about 700,000 messages went up a second time).
+    if (!this.running && !gone.length) return;
     try {
-      let state: { histories?: Record<string, string[]> } = {};
-      try {
-        state = JSON.parse(fs.readFileSync(this.deps.statePath, 'utf8'));
-      } catch (e) {
-        // None yet, or half a file: written afresh. One that just can't be read
-        // now is left, or the others' threads would be lost from it.
-        if ((e as NodeJS.ErrnoException).code !== undefined && (e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
-      }
-      // Only its own threads are this runner's to say: at a handover two
-      // releases share the file, and a flush the old one was still finishing
-      // could write it back with just the few it kept, so the new one sent
-      // every thread's history again (the likely cause of 29 Dec 2026, when
-      // about 700,000 messages went up a second time).
-      const live = new Set(this.allIds());
       const url = this.deps.config.url ?? '';
-      const others = (state.histories?.[url] ?? []).filter((id) => !live.has(id) && !this.takenOut.has(id));
-      const histories = { ...(state.histories ?? {}), [url]: [...others, ...[...filled].filter((id) => live.has(id))] };
-      atomicWriteFileSync(this.deps.statePath, JSON.stringify({ histories }, null, 2) + '\n');
+      let histories: Record<string, string[]> = {};
+      try {
+        const state = JSON.parse(fs.readFileSync(this.deps.statePath, 'utf8')) as { histories?: Record<string, string[]> } | null;
+        histories = state?.histories ?? {};
+      } catch (e) {
+        const code = (e as NodeJS.ErrnoException).code;
+        if (code !== undefined && code !== 'ENOENT') throw e;
+      }
+      let ids: string[];
+      if (this.running) {
+        // Only threads that still exist, so the file doesn't grow for ever:
+        // here, or still finishing on the release before.
+        const live = new Set([...this.allIds(), ...(this.deps.elsewhereIds?.() ?? [])]);
+        ids = [...this.filledThreads()].filter((id) => live.has(id));
+      } else ids = (histories[url] ?? []).filter((id) => !gone.includes(id));
+      atomicWriteFileSync(this.deps.statePath, JSON.stringify({ histories: { ...histories, [url]: ids } }, null, 2) + '\n');
+      this.filledChanged = false;
     } catch (e) {
       this.deps.log.warn('could not record which histories are up', { error: String(e) });
     }
