@@ -11,6 +11,7 @@ import path from 'node:path';
 import { FakeAccounts, makeHarness, tmpDir, withCodex } from '../helpers/fakes.ts';
 import { PATIENCE_MS } from '../helpers/patience.ts';
 import { OUTSIDE_SEND_REASON, OUTSIDE_TB_REASON } from '../../src/adapters/claude/adapter.ts';
+import { SessionNotFoundError } from '../../src/adapters/types.ts';
 import { FolderPrivacy } from '../../src/archive-search.ts';
 import { FakeClock } from '../../src/clock.ts';
 import { agentName, connectedHeader } from '../../src/connected-agent.ts';
@@ -747,12 +748,109 @@ test("outside agents: one still waiting as its thread's folder is made private i
   assert.ok(!h.sent(kept).some((t) => t.includes('Ship it')));
   assert.ok(h.sent(kept).some((t) => t.includes('From: Peter')));
   assert.equal(shut(h, kept).length, 1);
-  // Nobody to ask yet, as the runner starts: it doesn't go in on a guess.
-  h.marked.length = 0;
-  const st = h.runner.threads.get(kept)!;
-  assert.equal(h.runner.agentShut(st, { text: `${HEAD}\n\nShip it`, outside: 'mcp' }), undefined);
+});
+
+// Third review: at a handover's startup nobody could be asked yet, which read as private, and
+// the message was thrown away (the real main.ts's order is in handover-startup.test.ts).
+test("outside agents: while it isn't known whether one may go in, it waits, and goes once it is", async () => {
+  const h = setup();
+  const id = await h.thread();
+  h.runner.send(id, 'Look into it');
+  await until(() => h.sent(id).some((t) => t.includes('Look into it')), 'his message');
+  await h.say(id, 'Ship it');
+  const reach = h.runner.agentsReach;
   h.runner.agentsReach = undefined;
-  assert.equal(h.runner.agentShut(st, { text: `${HEAD}\n\nShip it`, outside: 'mcp' }), 'closed');
+  await h.finish(id);
+  const { rec } = h.runner.threads.get(id)!;
+  assert.deepEqual(rec.queue.map((q) => q.text), [`${HEAD}\n\nShip it`]);
+  assert.ok(!h.sent(id).some((t) => t.includes('Ship it')));
+  assert.deepEqual([shut(h, id), rec.withheldSeqs], [[], undefined]);
+  h.runner.agentsReach = reach;
+  h.clock.advance(5 * 60_000);
+  await until(() => h.sent(id).some((t) => t.includes('Ship it')), 'the message');
+  assert.equal(h.runner.get(id).outside?.source, 'mcp');
+});
+
+// Third review: the user's own words went with the agent's, as everything in that turn was withheld.
+test("outside agents: what else was sent into a turn one started isn't lost when that one is refused", async () => {
+  for (const why of ['off', 'private'] as const) {
+    const h = setup();
+    const id = await h.thread({ cwd: h.dir('site') });
+    await h.say(id, 'Ship it');
+    await until(() => h.sent(id).some((t) => t.includes('Ship it')), 'the message');
+    const gone = h.session(id);
+    assert.equal(gone.opts.resume, true);
+    // Into the same turn, while its CLI is still starting.
+    h.runner.send(id, 'Tests pass', [], { notOwner: true, ceiling: 'full' });
+    h.runner.send(id, 'Wait for me first', [], { origin: 'phone' });
+    assert.deepEqual(h.runner.threads.get(id)!.rec.queue, [], 'sent into it, not queued');
+    if (why === 'off') h.flip({ on: false });
+    else h.marked.push('site');
+    gone.sink.exited(new SessionNotFoundError('gone'));
+    await until(() => h.session(id) !== gone && h.session(id).sent.length > 0, 'a new session');
+    const { rt } = h.runner.threads.get(id)!;
+    assert.deepEqual([rt.turn?.byOwner, ...(rt.turn?.ceilings?.values() ?? [])], [undefined, 'full'], "a key's isn't his, and keeps what it may start");
+    h.session(id).init();
+    h.session(id).result('completed');
+    await until(() => h.sent(id).filter((t) => t.includes('Wait for me first')).length === 2, 'his own again');
+    assert.equal(rt.turn?.byOwner, true);
+    const fresh = h.adapter.sessions.filter((x) => x.opts.threadId === id && h.adapter.sessions.indexOf(x) > h.adapter.sessions.indexOf(gone)).flatMap((s) => s.sent.map((m) => String((m as { text: string }).text)));
+    assert.ok(!fresh.some((t) => t.includes('Ship it')), why);
+    for (const words of ['Tests pass', 'Wait for me first']) assert.equal(fresh.join('\n').split(words).length - 1, 1, `${words}, once`);
+    assert.ok(fresh.findIndex((t) => t.includes('Tests pass')) < fresh.findIndex((t) => t.includes('Wait for me first')), 'in order');
+    assert.equal(h.notes(id).filter((n) => n.includes('from the connected agent "Claude" was waiting here')).length, 1);
+    assert.equal(h.runner.get(id).outside, undefined, 'and his lift the hold');
+    // As he sent it: his, from his phone.
+    const again = h.events(id).filter((e) => e.type === 'user.message').slice(-2) as unknown as { text: string; origin?: string; notOwner?: true }[];
+    assert.deepEqual(again.map((e) => [e.text, e.origin, e.notOwner]), [['Tests pass', undefined, true], ['Wait for me first', 'phone', undefined]]);
+    await h.finish(id);
+    assert.deepEqual(h.runner.threads.get(id)!.rec.queue, []);
+  }
+});
+
+test("outside agents: a CLI that already has the user's words goes on with them when the agent's are refused", async () => {
+  const h = setup();
+  const id = await h.thread();
+  await h.say(id, 'Look at it');
+  await until(() => h.sent(id).some((t) => t.includes('Look at it')), 'the first');
+  await h.finish(id);
+  const live = h.session(id);
+  const { rec, rt } = h.runner.threads.get(id)!;
+  let cleaned = () => {};
+  rt.cleaning = new Promise<void>((r) => (cleaned = r));
+  await h.say(id, 'Ship it');
+  h.runner.send(id, 'Wait for me first');
+  assert.ok(live.sent.some((m) => String((m as { text: string }).text).includes('Wait for me first')), 'in the running CLI ahead of it');
+  h.flip({ on: false });
+  rt.cleaning = undefined;
+  cleaned();
+  await until(() => h.notes(id).some((n) => n.includes('from the connected agent "Claude" was waiting here')), 'the note');
+  const row = (text: string) => h.events(id).filter((e) => e.type === 'user.message').find((e) => (e as { text?: string }).text?.endsWith(text))!.seq;
+  assert.deepEqual([...(rt.turn?.inputs?.values() ?? [])], [row('Wait for me first')], 'still at work on his, and only his');
+  assert.ok(rec.withheldSeqs?.includes(row('Ship it')), "a later session isn't told what the agent said");
+  await h.finish(id);
+  assert.equal(h.session(id), live);
+  assert.equal(h.sent(id).filter((t) => t.includes('Wait for me first')).length, 1);
+  assert.ok(!h.sent(id).some((t) => t.includes('Ship it')));
+  assert.deepEqual(rec.queue, []);
+  assert.ok(!rec.withheldSeqs?.includes(row('Wait for me first')), 'a later session is told he said it');
+});
+
+test('outside agents: one that went with a message to a session that was gone is left out of the next, with the same note', async () => {
+  const h = setup();
+  const id = await h.thread();
+  // Its next message resumes the session.
+  h.runner.releaseSession(h.runner.threads.get(id)!);
+  h.runner.threads.get(id)!.rec.heldMail = [{ text: `${HEAD}\n\nShip it`, at: new Date().toISOString(), source: 'mcp' }];
+  h.runner.send(id, 'Go on');
+  await until(() => h.sent(id).some((t) => t.includes('Ship it')), 'both');
+  const gone = h.session(id);
+  h.flip({ on: false });
+  gone.sink.exited(new SessionNotFoundError('gone'));
+  await until(() => h.session(id) !== gone && h.session(id).sent.length > 0, 'a new session');
+  const got = String((h.session(id).sent.at(-1) as { text: string }).text);
+  assert.ok(got.includes('Go on') && !got.includes('Ship it'), got);
+  assert.equal(h.notes(id).filter((n) => n.includes('from the connected agent "Claude" was waiting here')).length, 1);
 });
 
 // A link's answer is kept for half an hour: every folder judged is looked at again for these.

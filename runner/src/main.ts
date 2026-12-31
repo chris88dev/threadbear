@@ -1034,6 +1034,29 @@ async function main(): Promise<void> {
     mayLook: () => !draining && Boolean(rpcServer?.appConnected()),
     publish: (panels) => runner.publish({ method: 'plugins.panelsUpdated', params: { panels } }),
   });
+  // Which folders are private, and what agents over MCP may reach: before
+  // start, as the queues it starts ask (runner/outside.ts, agentShut).
+  // A draining runner's own settings stop changing (the new runner's take
+  // them), so it reads the private folders from runner.json, every 2 s at most.
+  let drainFolders: { at: number; list: string[] } | undefined;
+  const privateFolderList = (): string[] => {
+    if (!draining) return models.privateFolders();
+    if (!drainFolders || Date.now() - drainFolders.at > 2000) {
+      const list = peekRunnerJson(cfg.home).models?.privateFolders;
+      drainFolders = { at: Date.now(), list: Array.isArray(list) ? list.filter((f): f is string => typeof f === 'string' && f.trim() !== '').map((f) => path.resolve(expandHome(f))) : models.privateFolders() };
+    }
+    return drainFolders.list;
+  };
+  const privacy = new FolderPrivacy({ folders: privateFolderList, mainCheckout: mainCheckoutPath });
+  runner.threadPrivate = (rec, fresh) => privacy.thread(rec, fresh);
+  const outsideAgents = new OutsideAgents({
+    runner,
+    projects,
+    // As archive search has them, links and worktrees followed.
+    isPrivateFolder: (dir, fresh) => privacy.folder(dir, fresh),
+    privateFolders: () => privateFolderList(),
+    elsewhere: (id) => (peers.owns(id) ? store.load(id) : undefined),
+  });
   // Load shared project memory before recovery can dispatch a turn.
   projects.start(runner);
   runner.start({ skip: kept, deferBackground: true });
@@ -1390,14 +1413,6 @@ async function main(): Promise<void> {
     had: (id, messageId) => runner.hadFromMac(id, messageId),
     now: () => Date.now(),
   }) : undefined;
-  const outsideAgents = new OutsideAgents({
-    runner,
-    projects,
-    // As archive search has them, links and worktrees followed.
-    isPrivateFolder: (dir, fresh) => privacy.folder(dir, fresh),
-    privateFolders: () => privateFolderList(),
-    elsewhere: (id) => (peers.owns(id) ? store.load(id) : undefined),
-  });
   const sync = new ConvexSync({
     cloudMachineId,
     backendHeard: () => {
@@ -1853,19 +1868,6 @@ async function main(): Promise<void> {
   // a dev runner's copy of the real data. A thread in a
   // private folder (or a worktree of one, or one that came from one) isn't
   // in it, as nothing from there may go to a model.
-  // A draining runner's own settings stop changing (the new runner's take
-  // them), so it reads the private folders from runner.json, every 2 s at most.
-  let drainFolders: { at: number; list: string[] } | undefined;
-  const privateFolderList = (): string[] => {
-    if (!draining) return models.privateFolders();
-    if (!drainFolders || Date.now() - drainFolders.at > 2000) {
-      const list = peekRunnerJson(cfg.home).models?.privateFolders;
-      drainFolders = { at: Date.now(), list: Array.isArray(list) ? list.filter((f): f is string => typeof f === 'string' && f.trim() !== '').map((f) => path.resolve(expandHome(f))) : models.privateFolders() };
-    }
-    return drainFolders.list;
-  };
-  const privacy = new FolderPrivacy({ folders: privateFolderList, mainCheckout: mainCheckoutPath });
-  runner.threadPrivate = (rec, fresh) => privacy.thread(rec, fresh);
   const searchable = (rec: ThreadRecord): boolean => !privacy.thread(rec);
   const asIndexed = (rec: ThreadRecord): IndexedThread => ({ id: rec.id, title: rec.title, cwd: rec.cwd, lastActivityAt: rec.lastActivityAt, ...(rec.archivedAt ? { archived: true } : {}), projects: (rec.projects ?? []).map((p) => p.id), ...(rec.rewinds ? { rewinds: rec.rewinds } : {}), ...(rec.withheldSeqs ? { withheldSeqs: rec.withheldSeqs } : {}) });
   const indexedThread = (st: { rec: ThreadRecord; rt: { deleted?: boolean } } | undefined): IndexedThread | undefined => (st && !st.rt.deleted && !movesRef?.gone(st.rec.id) && searchable(st.rec) ? asIndexed(st.rec) : undefined);

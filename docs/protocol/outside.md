@@ -262,8 +262,8 @@ starts one, the runner looks at every folder that thread or place is judged by
 (where it moved from, its worktree, its projects' folders) as it is now and not
 from an answer it kept, and starts a new thread where its folder really leads. A
 thread nobody writes to goes by an answer up to half an hour old, so its row can
-stay on offer that long after a link in its path is pointed into a private
-folder; marking a folder private counts at once. A thread that isn't on offer is
+stay on offer that long after a link is pointed somewhere else, one in its path
+or a private folder that's a link itself; marking a folder private counts at once. A thread that isn't on offer is
 answered as one that isn't there, on a computer that's off or behind too.
 
 **Off, older and disconnected.** Each runner's heartbeat carries
@@ -285,7 +285,14 @@ starts and its words go, after a cold thread's compaction, kept for a Codex
 thread's next message, or said again after a Sprite was out of reach. If the
 switch there is off, or the thread isn't on offer any more (its folder made
 private, say), it's dropped, and a note in the thread says which, on the phone
-and the website too. What a held thread itself says to others still goes, held.
+and the website too. What else was sent into the turn it was to start (Mike's own
+words, another thread's) isn't dropped with it (`restGoesOn`): each goes next as
+its own turn, or, where a running CLI has them already, that turn goes on without
+the agent's. As a runner starts, what's on offer is known before any queue is
+(`main.ts`); while it isn't, one waits in its queue, neither passed on nor
+dropped. One still queued behind a turn that a stop of the runner cuts isn't
+sent, as nobody's is: its words are in the note the next start leaves
+(updates.md, "Handovers"). What a held thread itself says to others still goes, held.
 A disconnect doesn't reach that far: the runner isn't told of one, so what it
 has taken still runs.
 

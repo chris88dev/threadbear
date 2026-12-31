@@ -14,7 +14,9 @@ import type { RunnerPart } from './part.ts';
 import type { PermissionMode, Provider } from '../protocol.ts';
 import type { QueuedSend, ThreadRecord } from '../store.ts';
 import { HELD_MAIL_MAX } from './mail.ts';
+import { fromMike } from './messages.ts';
 import { lowerMode, raises } from '../access.ts';
+import { runningSession } from '../cli-session.ts';
 import { outsideHoldOn } from '../settings.ts';
 import { experimentOn } from '../experiments.ts';
 import { connectedAgentName, fromConnectedAgent, MCP_SOURCE } from '../connected-agent.ts';
@@ -155,7 +157,10 @@ export const outsidePart = {
   agentShut(this: Runner, st: ThreadState, msg: { text: string; outside?: string }): 'off' | 'closed' | undefined {
     if (!fromConnectedAgent(msg)) return undefined;
     if (!outsideAgentsOn(this.cfg.home)) return 'off';
-    return this.agentsReach?.(st.rec) ? undefined : 'closed';
+    // Not known yet (main.ts sets it before anything starts): neither let in
+    // nor dropped. The queue keeps it and tries again (kickQueue).
+    if (!this.agentsReach) throw new Error("It isn't known yet whether agents outside Threadbear can reach this thread.");
+    return this.agentsReach(st.rec) ? undefined : 'closed';
   },
 
   dropShut(this: Runner, st: ThreadState, msg: { text: string; seq?: number; turnId?: string }, why: 'off' | 'closed'): void {
@@ -176,11 +181,10 @@ export const outsidePart = {
     }));
     if (!shut.size) return;
     if (rt.turn?.mail) rt.turn.mail = rt.turn.mail.filter((m) => !shut.has(m));
-    const gone = rec.heldMail?.filter((m) => shut.has(m)) ?? [];
     const left = rec.heldMail?.filter((m) => !shut.has(m));
     if (left?.length) rec.heldMail = left;
     else delete rec.heldMail;
-    for (const m of gone) this.dropShut(st, m, shut.get(m)!);
+    for (const [m, why] of shut) this.dropShut(st, m, why);
   },
 
   // Whether what waited-on threads said came from one reading outside
@@ -209,6 +213,7 @@ export const outsidePart = {
     const turn = st.rt.turn;
     const shut = this.agentShut(st, msg);
     if (!turn || (!shut && !this.outsideOnCodex(st, msg))) return false;
+    if (shut && this.restGoesOn(st, msg, shut)) return true;
     const seqs = [...(turn.inputs?.values() ?? [])];
     if (seqs.length) st.rec.withheldSeqs = [...new Set([...(st.rec.withheldSeqs ?? []), ...seqs])];
     // Emails it carried to a session that's gone (onExited tells a fresh
@@ -226,6 +231,30 @@ export const outsidePart = {
     turn.precompact = undefined;
     this.completeTurn(st, { outcome: 'completed', durationMs: 0 });
     return true;
+  },
+
+  // What else was sent into the turn of a message refused so (the user's own
+  // words, say) isn't refused with it. With no CLI it's back in the queue, to
+  // go next, each as its own turn. A CLI that's running has it already, so the
+  // turn goes on with that: true.
+  restGoesOn(this: Runner, st: ThreadState, msg: QueuedSend, why: 'off' | 'closed'): boolean {
+    const { rec, rt } = st;
+    const turn = rt.turn!;
+    const rest = [...(turn.inputs ?? [])].filter(([id]) => id !== msg.turnId);
+    if (!rest.length) return false;
+    if (runningSession(rt)) {
+      this.dropShut(st, { text: msg.text, seq: turn.inputs!.get(msg.turnId) }, why);
+      turn.inputs!.delete(msg.turnId);
+      turn.messages = turn.messages.filter((id) => id !== msg.turnId);
+      return true;
+    }
+    rec.queue.unshift(...rest.flatMap(([turnId, seq]): QueuedSend[] => {
+      const e = this.store.log(rec.id).read(seq, seq)[0];
+      if (e?.type !== 'user.message') return [];
+      const { text, images, videos, origin, notOwner, answers, scheduleId } = e;
+      return [{ turnId, text, images, videos, origin, notOwner, answers, scheduleId, ceiling: turn.ceilings?.get(turnId), ...(fromMike(text, e) ? { byOwner: true as const } : {}) }];
+    }));
+    return false;
   },
 
   // The mark of the one thread here whose id starts `id8`, if it has one.
