@@ -2485,6 +2485,12 @@ test('mailWatch doorbell: the real process rings on each line, and stopping it e
   assert.equal(ended, '', 'a stop it asked for is not reported as ending');
   const quick = await new Promise<string>((resolve) => spawnBell('echo oops >&2; exit 3', {}, { ring() {}, ended: resolve }, dir));
   assert.match(quick, /exited 3: oops/);
+  // What it left running with its output open doesn't hold up the word.
+  const began = Date.now();
+  const left = await new Promise<string>((resolve) => spawnBell(`sleep 120 & echo $! > "${pidFile}"; echo oops >&2; exit 4`, {}, { ring() {}, ended: resolve }, dir));
+  process.kill(Number(fs.readFileSync(pidFile, 'utf8').trim()), 'SIGKILL');
+  assert.match(left, /exited 4: oops/);
+  assert.ok(Date.now() - began < 60_000, 'waited for what it left running');
 });
 
 // Mike, 11 Dec 2026: "I'd rather it just be full access. We can make it a

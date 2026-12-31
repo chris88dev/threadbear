@@ -29,7 +29,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFile, spawn } from 'node:child_process';
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import type { Clock, TimerHandle } from './clock.ts';
 import type { Logger } from './log.ts';
 import type { ModelResult } from './models/index.ts';
@@ -977,6 +977,30 @@ export class MailWatch {
 
 class GaveUp extends Error {}
 
+// How long a command that has ended is given for the rest of what it said:
+// something it started can keep its output open for good.
+const LAST_WORDS_MS = 1_000;
+
+// Calls back once a command has ended and its output has been read. Its exit
+// alone can come first, and the reason it gave was lost.
+function onceSaid(child: ChildProcess, ended: (code: number | null, signal: NodeJS.Signals | null) => void): void {
+  let told = false;
+  child.on('exit', (code, signal) => {
+    const tell = () => {
+      if (told) return;
+      told = true;
+      clearTimeout(timer);
+      ended(code, signal);
+    };
+    const timer = setTimeout(tell, LAST_WORDS_MS);
+    timer.unref();
+    child.on('close', tell);
+  });
+}
+
+const exitWords = (code: number | null, signal: NodeJS.Signals | null, said: string): string =>
+  `exited ${signal ?? code}${said.trim() ? `: ${said.trim().split('\n').slice(-3).join(' | ')}` : ''}`;
+
 // The doorbell as a process of its own group, so stopping it stops whatever
 // the shell started too. Its stdin stays open while the runner lives, so it
 // can end itself when the runner goes without stopping it (stdin at EOF).
@@ -1004,7 +1028,7 @@ export function spawnBell(command: string, env: Record<string, string>, on: Bell
     on.ended(why);
   };
   child.on('error', (e) => end(e.message));
-  child.on('exit', (code, signal) => end(`exited ${signal ?? code}${errTail.trim() ? `: ${errTail.trim().split('\n').slice(-3).join(' | ')}` : ''}`));
+  onceSaid(child, (code, signal) => end(exitWords(code, signal, errTail)));
   return {
     stop() {
       done = true;
@@ -1045,10 +1069,12 @@ export function spawnMark(command: string, decisions: MailDecision[], env: Recor
       errTail = (errTail + chunk).slice(-1000);
     });
     child.on('error', (e) => finish(e));
-    child.on('exit', (code, signal) => {
+    child.on('exit', (code) => {
+      // It ended in time, whatever its last words take.
+      clearTimeout(timer);
       if (code === 0) finish();
-      else finish(new Error(`exited ${signal ?? code}${errTail.trim() ? `: ${errTail.trim().split('\n').slice(-3).join(' | ')}` : ''}`));
     });
+    onceSaid(child, (code, signal) => finish(new Error(exitWords(code, signal, errTail))));
     child.stdin?.on('error', () => {});
     child.stdin?.end(JSON.stringify(decisions));
   });
