@@ -156,6 +156,22 @@ test("a thread its runner hasn't offered is as good as not there: private or arc
   assert.equal(s.rows('commands').length, 1);
 });
 
+// Both reviews: a hidden thread on a computer that's off or old said so, and so that it's there.
+test("a hidden thread is answered the same on a computer that's switched off, old or gone", async () => {
+  const s = await setup();
+  await s.beat(STUDIO, { outsideAgents: 'on' });
+  const there = { runnerId: STUDIO };
+  await s.upsert(s.thread('open', 'On the studio', 6, there), s.thread('hidden', 'A secret there', 6, { ...there, offered: undefined }), s.thread('put away', 'Done there', 6, { ...there, view: 'den', archivedAt: new Date(AT).toISOString() }));
+  for (const [says, why] of [[{ outsideAgents: 'on' }, undefined], [{ outsideAgents: 'off' }, /switched off on the computer that thread is on/], [{}, /from before agents outside Threadbear could connect/]] as const) {
+    await s.beat(STUDIO, says);
+    for (const threadId of ['hidden', 'put away', 'no-such-thread']) {
+      await assert.rejects(call(s.ctx, mcpThreads.read, { ...s.who, threadId }), NO_THREAD, threadId);
+      await assert.rejects(s.send(threadId), NO_THREAD, threadId);
+    }
+    if (why) await assert.rejects(call(s.ctx, mcpThreads.read, { ...s.who, threadId: 'open' }), why);
+  }
+});
+
 test("a phone, a browser and the runner's own checks never get what's on offer", async () => {
   const s = await setup();
   const phone = load('phone');
@@ -183,9 +199,9 @@ test('send_message is queued as an agent\'s own kind of message, never the user\
   // The runner takes it and starts the turn: delivered, no reply yet.
   assert.deepEqual((await s.pending()).map((x: { kind: string; args: { agent: { name: string } } }) => [x.kind, x.args.agent.name]), [['outside', 'Claude']]);
   assert.equal(await s.take(commandId), true);
-  await s.finish(commandId, { result: JSON.stringify({ state: 'sent' }) });
+  await s.finish(commandId, { result: JSON.stringify({ state: 'sent', turn: 'turn0002' }) });
   await s.upsert(s.thread('older', 'Fix the billing export', 5, { status: 'running' }));
-  await s.say('older', 2, 'user', `${HEADER}\n\nRun it again for November`);
+  await s.say('older', 2, 'user', `${HEADER}\n\nRun it again for November`, { turn: 'turn0002' });
   await s.say('older', 3, 'assistant', 'Running the export.');
   const during = await sent();
   assert.deepEqual([during.delivery, during.status, during.replied, during.note], ['delivered', 'running', false, undefined]);
@@ -195,6 +211,31 @@ test('send_message is queued as an agent\'s own kind of message, never the user\
   const done = await sent();
   assert.deepEqual([done.delivery, done.status, done.replied], ['delivered', 'idle', true]);
   assert.deepEqual(done.messages.map((m: Json) => [m.seq, m.text]), [[3, 'Running the export.'], [4, 'November has 52 rows.']]);
+});
+
+// Two agents may go by one name, and one may send twice (Codex's review).
+test("a reply is matched to the message it answers, not to another from an agent of that name", async () => {
+  const s = await setup();
+  const first = await s.send('older', 'One');
+  const second = await s.send('older', 'Two', { tokenId: s.tokenId, connectionId: s.connectAgent(s.tokenId, 'Claude') });
+  for (const [c, turn] of [[first, 'turn0001'], [second, 'turn0002']] as const) {
+    await s.take(c.commandId);
+    await s.finish(c.commandId, { result: JSON.stringify({ state: 'sent', turn }) });
+  }
+  const look = (c: Json, w: Json = s.who) => call(s.ctx, mcpThreads.sent, { ...w, threadId: 'older', commandId: c.commandId, afterSeq: c.afterSeq });
+  await s.say('older', 1, 'user', `${HEADER}\n\nOne`, { turn: 'turn0001' });
+  await s.say('older', 2, 'assistant', 'To the first.', { turn: 'turn0001', summary: true });
+  assert.deepEqual([(await look(first)).replied, (await look(second)).replied], [true, false]);
+  await s.say('older', 3, 'user', `${HEADER}\n\nTwo`, { turn: 'turn0002' });
+  await s.say('older', 4, 'assistant', 'To the second.', { turn: 'turn0002', summary: true });
+  assert.deepEqual((await look(second)).messages.map((m: Json) => m.text), ['To the second.']);
+  // A runner that doesn't say which: by its name, as before.
+  const old = await s.send('older', 'Three');
+  await s.take(old.commandId);
+  await s.finish(old.commandId, { result: JSON.stringify({ state: 'sent' }) });
+  await s.say('older', 5, 'user', `${HEADER}\n\nThree`, { turn: 'turn0003' });
+  await s.say('older', 6, 'assistant', 'To the third.', { turn: 'turn0003', summary: true });
+  assert.deepEqual((await look(old)).messages.map((m: Json) => m.text), ['To the third.']);
 });
 
 test('what became of a message is said plainly: kept for the user on Codex, queued behind a turn, or refused', async () => {
@@ -373,6 +414,51 @@ test("a connection works only with the sign-in that allowed it, while that's goo
   await assert.rejects(call(s.ctx, mcpThreads.read, { ...s.who, threadId: 'newer' }), ENDED);
   await assert.rejects(s.send('older'), ENDED);
   assert.equal(await s.take(commandId), false);
+});
+
+// Codex's review: only the tools asked about the sign-in, so its agents still refreshed
+// their tokens and listed the tools, on a page that no longer showed them.
+test('a browser signed out or run out takes the agents it let in with it', async () => {
+  const s = await setup();
+  const tokens = load('tokens');
+  const connected = (userId: string) => s.ctx.runQuery('components.mcp.grants.list', { userId });
+  const work = async () => {
+    for (let n = 0; n < 20 && s.scheduled.length; n++) {
+      const { fn, args } = s.scheduled.shift() as { fn: string; args: Json };
+      const name = fn.split('.').at(-1)!;
+      if (fn.includes('tokens.dropDevices')) await call(s.ctx, tokens[name], args);
+      if (fn.includes('outsideAgents.')) await call(s.ctx, outsideAgents[name], args);
+    }
+  };
+  for (let n = 0; n < 25; n++) s.connectAgent(s.tokenId, `Another ${n}`); // more than one pass takes, and a second
+  const [safari, ran, kept] = [await s.signIn('safari'), await s.signIn('ran-out'), await s.signIn('kept')];
+  for (const id of [safari, ran, kept]) s.connectAgent(id, 'Claude');
+  s.scheduled.length = 0;
+  // By its id, as Settings does, and by its name, as a lost phone goes.
+  await call(s.ctx, sync.revokeToken, { key: OWNER, id: s.tokenId });
+  await work();
+  assert.deepEqual(await connected(s.tokenId), []);
+  await s.ctx.db.patch(safari, { name: 'Old laptop' });
+  await call(s.ctx, tokens.revoke, { name: 'Old laptop' });
+  await work();
+  assert.deepEqual(await connected(safari), []);
+  // One that ran out, at the hourly look.
+  await s.ctx.db.patch(ran, { expiresAt: Date.now() - 1 });
+  await call(s.ctx, sync.dropExpiredSenders, {});
+  await work();
+  assert.deepEqual(await connected(ran), []);
+  assert.equal((await connected(kept)).length, 1, "another browser's stay");
+  // Never one that's still good, whatever asks.
+  await call(s.ctx, outsideAgents.dropConnections, { tokenId: kept });
+  assert.equal((await connected(kept)).length, 1);
+  // One allowed just before may still make its connection for a minute after: looked at again once that's past.
+  s.scheduled.length = 0;
+  await call(s.ctx, outsideAgents.dropConnections, { tokenId: ran });
+  const again = s.scheduled.find((j) => (j as { fn: string }).fn.endsWith('dropConnections')) as { args: Json; ms?: number } | undefined;
+  assert.deepEqual(again?.args, { tokenId: ran, last: true });
+  s.connectAgent(ran, 'Just made it');
+  await call(s.ctx, outsideAgents.dropConnections, again!.args);
+  assert.deepEqual(await connected(ran), []);
 });
 
 test('a connection that may only read, or only send, does only that', async () => {

@@ -145,11 +145,14 @@ export const admit = internalMutation({
   },
 });
 
+// What its own runner says of a thread, before whether that runner is on.
+const isOffered = (t: Doc<'threads'>): boolean => Boolean(t.offered) && !t.archivedAt && t.view !== 'den';
+
 // The runners whose threads are on offer: a heartbeat that says on.
 function offering(ctx: QueryCtx): (t: Doc<'threads'>) => Promise<boolean> {
   const rows = new Map<string, Promise<boolean>>();
   return (t) => {
-    if (!t.offered || t.archivedAt || t.view === 'den') return Promise.resolve(false);
+    if (!isOffered(t)) return Promise.resolve(false);
     let on = rows.get(t.runnerId);
     if (!on) rows.set(t.runnerId, (on = runnerRow(ctx, t.runnerId).then((r) => runnerOff(r) === undefined)));
     return on;
@@ -157,16 +160,17 @@ function offering(ctx: QueryCtx): (t: Doc<'threads'>) => Promise<boolean> {
 }
 
 // A thread these agents may reach. One they may not is answered as one that
-// isn't there, whichever it is; only a whole computer that's off or behind is said.
+// isn't there, whichever it is and however its computer is: that's off or
+// behind only for one they could reach otherwise.
 async function threadOnOffer(ctx: QueryCtx | MutationCtx, threadId: string): Promise<Doc<'threads'>> {
   const t = await ctx.db
     .query('threads')
     .withIndex('by_threadId', (q) => q.eq('threadId', threadId))
     .unique();
-  if (t) {
+  if (t && isOffered(t)) {
     const why = runnerOff(await runnerRow(ctx, t.runnerId));
     if (why) throw new ConvexError(why);
-    if (await offering(ctx)(t)) return t;
+    return t;
   }
   throw new ConvexError(`No thread with id "${threadId.slice(0, 80)}" that agents outside Threadbear can reach. Call list_threads to get thread ids.`);
 }
@@ -222,12 +226,15 @@ function withinBudget<T extends { text: string }>(rows: T[]): { kept: T[]; cut: 
 type TextRow = { seq: number; role: 'user' | 'assistant'; text: string; at: string; final_reply?: boolean };
 
 // A thread's user and assistant rows from messagePage (phone.ts), which
-// already looks past tool rows and login notes.
-async function textRows(ctx: QueryCtx, threadId: string, limit: number, beforeSeq?: number): Promise<{ rows: TextRow[]; hasMore: boolean }> {
+// already looks past tool rows and login notes, and the start of each one's
+// turn's id, which isn't for the agent.
+async function textRows(ctx: QueryCtx, threadId: string, limit: number, beforeSeq?: number): Promise<{ rows: TextRow[]; turns: Map<number, string>; hasMore: boolean }> {
   const page = await messagePage(ctx, { threadId, limit, noImages: true, ...(beforeSeq !== undefined ? { beforeSeq } : {}) });
   const rows: TextRow[] = [];
+  const turns = new Map<number, string>();
+  for (const m of page.messages) if (m.turn) turns.set(m.seq, m.turn);
   for (const m of page.messages) if (m.role === 'user' || m.role === 'assistant') rows.push({ seq: m.seq, role: m.role, text: m.text, at: m.at, ...(m.summary ? { final_reply: true } : {}) });
-  return { rows, hasMore: page.hasMore };
+  return { rows, turns, hasMore: page.hasMore };
 }
 
 export const readResult = v.object({
@@ -376,17 +383,19 @@ const delivery = v.union(v.literal('pending'), v.literal('delivered'), v.literal
 type Delivery = typeof delivery.type;
 
 // Where a command of theirs has got to, with what to say about it. The
-// runner's answer is `{ state }` (runner/src/outside-agents.ts, OutsideAnswer).
+// runner's answer is `{ state, turn }` (runner/src/outside-agents.ts, OutsideAnswer).
+function answerOf(c: Doc<'commands'> | null): { state?: unknown; turn?: unknown } {
+  try {
+    return (JSON.parse(c?.result ?? '{}') as { state?: unknown; turn?: unknown } | null) ?? {};
+  } catch {
+    return {};
+  }
+}
 function deliveryOf(c: Doc<'commands'> | null): { delivery: Delivery; note?: string } {
   if (!c) return { delivery: 'delivered' };
   if (c.state === 'failed') return { delivery: 'failed', ...(c.note ? { note: line(c.note) } : {}) };
   if (c.state !== 'done') return { delivery: 'pending', note: ASLEEP_NOTE };
-  let state: unknown;
-  try {
-    state = (JSON.parse(c.result ?? '{}') as { state?: unknown } | null)?.state;
-  } catch {
-    state = undefined;
-  }
+  const { state } = answerOf(c);
   return state === 'kept' ? { delivery: 'kept', note: KEPT_NOTE } : { delivery: 'delivered', ...(state === 'queued' ? { note: QUEUED_NOTE } : {}) };
 }
 
@@ -409,14 +418,17 @@ export const sent = internalQuery({
     // Asked again at every look, so a disconnect or the switch ends the wait.
     const { agent, scopes } = await requireConnection(ctx, who, WRITE);
     const t = await threadOnOffer(ctx, threadId);
-    const got = deliveryOf(await ctx.db.get('commands', commandId));
+    const c = await ctx.db.get('commands', commandId);
+    const got = deliveryOf(c);
     // One that may send but not read is told only where its message got to.
-    const { rows } = scopes.includes(READ) ? await textRows(ctx, threadId, SENT_ROWS) : { rows: [] };
+    const { rows, turns } = scopes.includes(READ) ? await textRows(ctx, threadId, SENT_ROWS) : { rows: [], turns: new Map<number, string>() };
     const since = rows.filter((m) => m.seq > afterSeq);
     // The sent message as the runner mirrored it back, when it has: replies
     // are what the agent said after it, not the end of a turn that was
-    // still running when it arrived.
-    const mine = since.find((m) => m.role === 'user' && m.text.startsWith(connectedHeader(agent.name)));
+    // still running when it arrived. By the turn its runner started for it,
+    // or by the agent's name from one that doesn't say.
+    const { turn } = answerOf(c);
+    const mine = since.find((m) => m.role === 'user' && (typeof turn === 'string' ? turns.get(m.seq) === turn : m.text.startsWith(connectedHeader(agent.name))));
     const replies = mine ? since.filter((m) => m.role === 'assistant' && m.seq > mine.seq) : [];
     return {
       ...got,

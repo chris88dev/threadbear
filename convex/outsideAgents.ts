@@ -11,9 +11,9 @@
 //
 // Nothing here imports sync.ts or phone.ts: commandSender.ts imports this.
 import { ConvexError, v } from 'convex/values';
-import { components } from './_generated/api';
+import { components, internal } from './_generated/api';
 import type { Doc, Id } from './_generated/dataModel';
-import { internalQuery, type MutationCtx, type QueryCtx } from './_generated/server';
+import { internalMutation, internalQuery, type MutationCtx, type QueryCtx } from './_generated/server';
 import { mainOwnerRunner } from './lib';
 import { agentName, type ConnectedAgent } from '../runner/src/connected-agent';
 
@@ -97,6 +97,29 @@ export async function outsideGone(ctx: Ctx, c: Doc<'commands'>): Promise<string 
   const live = c.issuerTokenId !== undefined && typeof agent === 'string' && (await liveConnection(ctx, { tokenId: c.issuerTokenId, connectionId: agent }));
   return live ? undefined : 'The agent that sent it was disconnected before its runner took it.';
 }
+
+// How many of a sign-in's connections one pass takes out: each has a token for every time it was refreshed.
+const DROP_AT_ONCE = 10;
+/**
+ * A sign-in that's over (revoked: tokens.ts; run out: sync.ts
+ * dropExpiredSenders) takes the connections it allowed with it. The tools ask
+ * about it each time all the same, but the component answers a refresh, a
+ * hello and the list of tools by its own tokens alone, and Connected agents
+ * no longer shows them.
+ */
+export const dropConnections = internalMutation({
+  args: { tokenId: v.id('tokens'), last: v.optional(v.boolean()) },
+  returns: v.null(),
+  handler: async (ctx, { tokenId, last }): Promise<null> => {
+    if (await liveSignIn(ctx, tokenId)) return null;
+    const grants = await ctx.runQuery(components.mcp.grants.list, { userId: tokenId });
+    for (const g of grants.slice(0, DROP_AT_ONCE)) await ctx.runMutation(components.mcp.grants.revoke, { userId: tokenId, grantId: g._id });
+    if (grants.length > DROP_AT_ONCE) await ctx.scheduler.runAfter(0, internal.outsideAgents.dropConnections, { tokenId, ...(last ? { last } : {}) });
+    // One allowed just before it ended has a minute to become a connection.
+    else if (!last) await ctx.scheduler.runAfter(5 * 60_000, internal.outsideAgents.dropConnections, { tokenId, last: true });
+    return null;
+  },
+});
 
 /** agentsOff for http.ts, which answers for the MCP routes before the component does. */
 export const off = internalQuery({

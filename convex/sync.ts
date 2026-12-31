@@ -4377,7 +4377,8 @@ export const endGone = internalMutation({
 // missed run or two still gets them, a page of tokens at a time so however
 // many ran out together all get swept; a second sweep of one finds nothing.
 // Their hosted pages' tickets and owner tokens go too (artifacts.ts
-// dropSignInViews, Daybreak 247).
+// dropSignInViews, Daybreak 247), and the agents outside Threadbear they let
+// in (outsideAgents.ts dropConnections).
 const EXPIRED_SENDER_WINDOW_MS = 24 * 60 * 60_000;
 const EXPIRED_SENDER_TOKENS = 100;
 export const dropExpiredSenders = internalMutation({
@@ -4393,6 +4394,8 @@ export const dropExpiredSenders = internalMutation({
     for (const t of page.page) {
       await ctx.scheduler.runAfter(0, internal.sync.dropSenderCommands, { tokenId: t._id });
       await ctx.scheduler.runAfter(0, internal.artifacts.dropSignInViews, { tokenId: t._id });
+      // This looks again next hour, so no second look of its own.
+      await ctx.scheduler.runAfter(0, internal.outsideAgents.dropConnections, { tokenId: t._id, last: true });
     }
     if (!page.isDone) await ctx.scheduler.runAfter(0, internal.sync.dropExpiredSenders, { from, until, cursor: page.continueCursor });
     if (args.cursor === undefined) await ctx.scheduler.runAfter(0, internal.sync.dropLegacyCommands, {});
