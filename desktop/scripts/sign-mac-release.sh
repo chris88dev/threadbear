@@ -72,6 +72,8 @@ if [ "$status" != Accepted ]; then
   xcrun notarytool log "$id" "${notary[@]}" >&2 || true
   exit 1
 fi
+# The ticket goes in the app, where every user of a Mac must be able to read it.
+umask 022
 xcrun stapler staple "$app"
 xcrun stapler validate "$app"
 codesign --verify --deep --strict -R "$requirement" "$app"

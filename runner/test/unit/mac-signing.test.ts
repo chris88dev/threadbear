@@ -24,6 +24,8 @@ if (tool === 'ditto' && a[0] === '-x') {
 } else if (tool === 'ditto') fs.writeFileSync(a.at(-1), 'zip');
 if (tool === 'security' && a[0] === 'list-keychains' && !a.includes('-s')) say('    "/Users/someone/My Keychains/login.keychain-db"');
 if (tool === 'security' && a[0] === 'find-identity') say('  1) ' + 'B'.repeat(40) + ' "Developer ID Application: Michael Cann (4DTAZSZL6B)" (CSSMERR_TP_CERT_REVOKED)\\n  2) ' + 'A'.repeat(40) + ' "' + (process.env.IDENTITY ?? 'Developer ID Application: Michael Cann (4DTAZSZL6B)') + '"\\n     2 valid identities found');
+if (tool === 'xcrun' && a[1] === 'staple') fs.writeFileSync(path.join(a[2], 'Contents/CodeResources'), 'ticket');
+if (tool === 'ditto' && a[0] === '-c' && a.at(-1).endsWith('arm64.zip')) say('ticket mode ' + (fs.statSync(path.join(a.at(-2), 'Contents/CodeResources')).mode & 0o777).toString(8));
 if (tool === 'xcrun' && a[1] === 'submit') say(JSON.stringify({ id: 'sub-1', status: process.env.NOTARY ?? 'Accepted' }));
 if ((process.env.FAILS ?? '') === [tool, a[0], a[1]].join(' ')) process.exit(1);
 `;
@@ -52,12 +54,13 @@ test('a signed Mac download only comes out when Apple and macOS accept it', { sk
     assert.deepEqual(lines.filter((l) => l[1] === 'list-keychains').at(-1)!.slice(-1), ['/Users/someone/My Keychains/login.keychain-db'], 'the search list is put back');
     assert.deepEqual(fs.readdirSync(temp), [], 'nothing is left in the temp folder');
     assert.ok(!lines.some((l) => l[0] === 'LEAK'), 'the secrets are handed to no program through its environment');
-    return { status: r.status, err: r.stderr, zip: fs.existsSync(path.join(out, 'threadbear-mac-arm64.zip')), lines };
+    return { status: r.status, said: r.stdout, err: r.stderr, zip: fs.existsSync(path.join(out, 'threadbear-mac-arm64.zip')), lines };
   };
 
   const ok = run();
   assert.equal(ok.status, 0, ok.err);
   assert.ok(ok.zip);
+  assert.match(ok.said, /ticket mode 644/, 'every user of the Mac can read the ticket');
   const signed = ok.lines.filter((l) => l[0] === 'codesign' && l.includes('--sign'));
   assert.deepEqual(signed.map((l) => path.basename(l.at(-1)!)), ['threadbear-web-helper', 'Threadbear.app'], 'inside out');
   for (const l of signed) assert.ok(l.includes('--timestamp') && l.includes('runtime') && l.includes('A'.repeat(40)));
