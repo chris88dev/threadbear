@@ -1888,6 +1888,20 @@ test('the backend hears whether outside agents are on here and which threads the
     await changed({ on: false });
     assert.equal(beats().at(-1), newer ? 'off' : undefined);
     assert.equal(row(hidden).offered, undefined);
+    // The same written straight into runner.json, or a link pointed elsewhere:
+    // nothing says so, and each minute's heartbeat looks (31 Dec 2026: switched
+    // on that way, an agent connected and was shown no threads at all).
+    const unsaid = async (to: Partial<typeof outside>) => {
+      Object.assign(outside, to);
+      h.clock.advance(61_000);
+      await settle();
+    };
+    await unsaid({ on: true });
+    assert.deepEqual([row(open).offered, row(hidden).offered], [undefined, newer ? { folder: '/w/other' } : undefined]);
+    await unsaid({ offers: { [open]: '/w/shop' } });
+    assert.deepEqual([row(open).offered, row(hidden).offered], [newer ? { folder: '/w/shop' } : undefined, undefined]);
+    await unsaid({ on: false });
+    assert.equal(row(open).offered, undefined);
     // Off, no thread's row asks: each would read runner.json again (Codex's review).
     outside.asked = 0;
     h.runner.update({ threadId: open, title: 'renamed' });

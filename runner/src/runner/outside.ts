@@ -163,6 +163,19 @@ export const outsidePart = {
     return this.agentsReach(st.rec) ? undefined : 'closed';
   },
 
+  /**
+   * Whether an agent outside Threadbear has written here since Mike last did
+   * (his next message lifts its hold). The quiet inbox leaves such a thread
+   * where it is: archived, it's no longer on offer (outside-agents.ts), so the
+   * agent couldn't read the reply it asked for. 31 Dec 2026: the first one
+   * started that way was archived eleven seconds later.
+   */
+  agentWroteHere(this: Runner, st: ThreadState): boolean {
+    if (!heldWhatever(st.rec.outside?.source)) return false;
+    const log = this.store.log(st.rec.id);
+    return log.read(1, log.lastSeq).some((e) => e.type === 'user.message' && connectedAgentName(e.text) !== undefined);
+  },
+
   dropShut(this: Runner, st: ThreadState, msg: { text: string; seq?: number; turnId?: string }, why: 'off' | 'closed'): void {
     if (msg.turnId) this.netWait(st, { kind: 'withheld', turnId: msg.turnId });
     if (msg.seq !== undefined) st.rec.withheldSeqs = [...new Set([...(st.rec.withheldSeqs ?? []), msg.seq])];

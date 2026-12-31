@@ -2999,7 +2999,6 @@ export class ConvexSync {
       for (const t of this.deps.runner.list(ALL)) if (t.share || (t.woke && v >= WOKE_API_VERSION) || (t.startedBy && v >= STARTED_BY_API_VERSION) || (t.starredAt && v >= STARS_API_VERSION) || (v >= LINKS_API_VERSION && !t.archivedAt && t.actions?.some((a) => a.kind === 'url')) || (v >= ASKS_API_VERSION && card(t)) || (v >= SECTIONS_API_VERSION && sections(t)) || (v >= ASKED_API_VERSION && t.asked && !t.archivedAt) || (v >= KEYWORDS_API_VERSION && t.keywords) || (v >= NETWORK_WAIT_API_VERSION && t.waitingForNetwork) || (v >= COUNCIL_BAR_API_VERSION && t.council && !t.archivedAt) || (v >= KEEP_WAITING_API_VERSION && (t.keepWaiting || personWait(t))) || (v >= WAKE_NOTE_API_VERSION && wakeNote(t)) || (v >= WAIT_STATE_API_VERSION && t.waitState && !t.archivedAt) || (v >= TURN_START_API_VERSION && t.turnStartedAt && !t.archivedAt) || (v >= MOBILE_PICKER_API_VERSION && !t.archivedAt && (t.poolId || t.modelInUse || t.effort || t.effortInUse))) this.mark(t);
       this.scheduleFlush();
     }
-    if (this.running) this.markOffered();
     // The pictures wait for the first heartbeat to say the backend takes them.
     if (v >= ICONS_API_VERSION && this.picturesDue) this.scheduleFlush();
     // Accounts went without their models before the heartbeat said this one takes them.
@@ -6685,6 +6684,9 @@ export class ConvexSync {
       (r) => {
         if (!this.backendHeard && this.startupHeartbeatRetryMs > 1000) this.deps.log.info('convex startup heartbeat recovered');
         this.sawBackend(r);
+        // Each time, as nothing says when runner.json is edited by hand or a
+        // folder's link is pointed somewhere else.
+        if (this.running) this.markOffered();
         this.startupHeartbeatRetryMs = 1000;
         // The first one can't say it, not knowing the backend's version yet.
         this.sentSwitches = search;

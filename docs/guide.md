@@ -4412,7 +4412,9 @@ message, and the agent is told so.
 
 A connected agent sees what your phone does, your messages and the agent's
 replies with no tool output, and less of it. Threads in a private folder, in a
-project that has one, and archived ones are left out. It still reads whatever a
+project that has one, and archived ones are left out. So Quiet inbox leaves a
+thread one has written in where it is, for the agent to read the reply, until
+you write there or archive it yourself. It still reads whatever a
 thread says, and a thread it writes to can look at files on your Mac and tell it
 what's in them, so connect only agents you'd trust with that. Give a read-only
 key to one that only needs to look.

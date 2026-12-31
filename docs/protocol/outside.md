@@ -263,8 +263,15 @@ starts one, the runner looks at every folder that thread or place is judged by
 from an answer it kept, and starts a new thread where its folder really leads. A
 thread nobody writes to goes by an answer up to half an hour old, so its row can
 stay on offer that long after a link is pointed somewhere else, one in its path
-or a private folder that's a link itself; marking a folder private counts at once. A thread that isn't on offer is
+or a private folder that's a link itself; marking a folder private counts at once
+in the app, and within a minute written straight into runner.json, as the switch
+does (each heartbeat looks again: `markOffered`). A thread that isn't on offer is
 answered as one that isn't there, on a computer that's off or behind too.
+
+An archived thread isn't on offer, so one that such an agent has written in
+since Mike last did isn't archived by itself as it finishes (threads.md, "A quiet
+inbox" and "Inbox guess"): the agent can still read the reply it asked for, and
+Mike sees what it did.
 
 **Off, older and disconnected.** Each runner's heartbeat carries
 `outsideAgents: "on" | "off"`, from API 203. The main Mac's is the switch for
