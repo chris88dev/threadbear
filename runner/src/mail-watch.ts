@@ -1001,6 +1001,17 @@ function onceSaid(child: ChildProcess, ended: (code: number | null, signal: Node
 const exitWords = (code: number | null, signal: NodeJS.Signals | null, said: string): string =>
   `exited ${signal ?? code}${said.trim() ? `: ${said.trim().split('\n').slice(-3).join(' | ')}` : ''}`;
 
+const BELL_LEFT_MS = 5_000;
+
+// False when nothing of the group is left to signal.
+function signalGroup(pid: number, signal: NodeJS.Signals | 0): boolean {
+  try {
+    return process.kill(-pid, signal);
+  } catch {
+    return false;
+  }
+}
+
 // The doorbell as a process of its own group, so stopping it stops whatever
 // the shell started too. Its stdin stays open while the runner lives, so it
 // can end itself when the runner goes without stopping it (stdin at EOF).
@@ -1028,6 +1039,30 @@ export function spawnBell(command: string, env: Record<string, string>, on: Bell
     on.ended(why);
   };
   child.on('error', (e) => end(e.message));
+  // Ended by itself, it can leave something it started going, beside the next
+  // one and out of reach of stop(). That's stopped before the next starts
+  // (BELL_RETRY_MS): asked once why it ended is told, so what it says then
+  // isn't taken for the reason, and made to later. Looked at all the while,
+  // as the group's number can be another's only once the group has gone.
+  child.on('exit', () => {
+    const { pid } = child;
+    if (done || !pid) return;
+    let askedAt = 0;
+    const look = () => {
+      if (!signalGroup(pid, 0)) return clearInterval(looking);
+      if (!done) return;
+      if (!askedAt) {
+        askedAt = Date.now();
+        signalGroup(pid, 'SIGTERM');
+      } else if (Date.now() - askedAt >= BELL_LEFT_MS) {
+        clearInterval(looking);
+        signalGroup(pid, 'SIGKILL');
+      }
+    };
+    const looking = setInterval(look, 100);
+    looking.unref();
+    look();
+  });
   onceSaid(child, (code, signal) => end(exitWords(code, signal, errTail)));
   return {
     stop() {

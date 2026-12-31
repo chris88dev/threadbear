@@ -1162,7 +1162,8 @@ output cannot renew image work. Rejected oversized output imports no images.
   minutes the main Mac's runner runs the command you put in `runner.json`'s
   `mailWatch.command`, which prints your new emails. If you also set
   `mailWatch.watchCommand`, it keeps that command running while the watcher
-  is on (stopping it when you pause, starting it again if it ends) and looks
+  is on (stopping it when you pause, and starting it again if it ends,
+  with anything it left running stopped first) and looks
   each time it prints a line. If you set `mailWatch.markCommand`, it runs that
   command after each batch (and for dropped CI/build emails) with a JSON list
   of outcomes on stdin, so your script can stamp status labels back in your
