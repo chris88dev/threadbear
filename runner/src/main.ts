@@ -2723,6 +2723,11 @@ async function main(): Promise<void> {
       const rest = pool ? all.filter((a) => a.id !== rec.accountId && a.provider === rec.provider && pool.includes(a.id)) : [];
       return [...own, ...rest].flatMap((a) => (a.email ? [{ provider: a.provider, email: a.email, title: a.title }] : []));
     },
+    // Codex keeps both in its config.toml, which a sign-in there starts without.
+    loginDefaults: (rec) => {
+      const own = rec.provider === 'codex' ? runner.safeAccounts().find((a) => a.id === rec.accountId) : undefined;
+      return { model: own?.defaultModel, effort: own?.defaultEffort };
+    },
     shareLogins: (id) => loginSharer.landed(id),
     prepare: async (id, p) => (await relay.cloudCall(id, 'cloud.prepare', p)) as Prepared,
     gitHub: async (id, action) => (await relay.cloudCall(id, 'github.signIn', { action })) as GitHubState,
