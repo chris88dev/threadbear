@@ -2467,7 +2467,8 @@ export const LAND_TIMES_KEEP = 1000;
 // why: a failed step's own words for how it failed, as far as the first
 // semicolon of its line's note ("failed again on its own"), so the times log
 // says what kind of failure each was without its output.
-type CheckStep = { name: string; status: 'ok' | 'FAIL' | 'skip'; seconds?: number; secondRun?: string[]; why?: string };
+// files: the test files a failed step names, from the check's last line.
+type CheckStep = { name: string; status: 'ok' | 'FAIL' | 'skip'; seconds?: number; secondRun?: string[]; why?: string; files?: string[] };
 
 // What a check's output says about where its time went, from check.sh's and
 // check-remote.sh's own lines. Another repo's check just has no steps.
@@ -2529,6 +2530,11 @@ export function parseCheckTimes(text: string): CheckTimes {
     }
     const again = /^\s+✖ (.*?)(?: \([\d.]+ms\))?$/.exec(line);
     if (again && last?.secondRun) last.secondRun.push(again[1]);
+  }
+  for (const failed of onlyFailed(text)?.split(';') ?? []) {
+    const [name, files] = failed.split('=');
+    const step = files && found.steps.findLast((s) => s.name === name && s.status === 'FAIL');
+    if (step) step.files = files.split(' ').filter(Boolean);
   }
   return found;
 }

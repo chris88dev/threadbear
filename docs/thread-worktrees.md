@@ -420,7 +420,7 @@ History: "What passed before is skipped", 21 and 22 Nov.
 Every check, passing or failing, leaves a line in
 `threadbear-land-times.log`, beside the lock in the repo's common git dir:
 when, branch, commit, `ok`, `seconds`, how long it waited, the host, the
-steps and their times, `together` (the other branches in the check), and
+steps and their times (a failed runner unit step with the test `files` that failed, when they're few), `together` (the other branches in the check), and
 `intact` (the worktree was unchanged when it ended). A failure has `exit`,
 and `failedClean` when it was the commit's own (same worktree, no trouble on
 the host), with the main it was on as `base`, a dry run `dryRun: true`, a step that passed on a second run of its failing
