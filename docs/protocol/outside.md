@@ -279,7 +279,11 @@ an email's and, with its email switch off, work on it freely. So a runner
 refuses to send one through a backend below 203 (`HELD_BY_AGENTS_API`,
 `relay.ts`; `OUTSIDE_AGENTS_API_VERSION`, `sync.ts`), and the backend refuses a
 `send`, `create` or a runner key's request that carries it for a runner that has
-never said `outsideAgents` (`keepsAgentsHeld`).
+never said `outsideAgents` (`keepsAgentsHeld`). At an update, one of the two
+runners can be from before too: each says `holdsAgents: true` to the other (in
+`drain.hello`'s answer, and in `hello`'s to a `threadbear-drain`), and nothing
+marked `"mcp"` goes to one that doesn't, by any method. It's refused as busy
+(-32020), to be tried again in a few minutes, and a schedule's run stays due.
 
 These stay open:
 
