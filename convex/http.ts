@@ -539,7 +539,8 @@ async function gated(ctx: ActionCtx, request: Request, inner: Handler): Promise<
 const MCP_AUTHORIZE_PATH = '/mcp/oauth/authorize';
 async function startConnecting(ctx: ActionCtx, request: Request, inner: Handler): Promise<Response> {
   const page = new URL('/connect', process.env.CONVEX_SITE_URL);
-  if (!(await ctx.runQuery(internal.outsideAgents.connecting, {}))) {
+  const windowId = await ctx.runQuery(internal.outsideAgents.connecting, {});
+  if (!windowId) {
     page.searchParams.set('request', 'closed');
     return new Response(null, { status: 302, headers: { Location: page.href, 'Cache-Control': 'no-store' } });
   }
@@ -547,7 +548,7 @@ async function startConnecting(ctx: ActionCtx, request: Request, inner: Handler)
   const to = response.headers.get('Location');
   const sent = to ? new URL(to, page) : undefined;
   const requestId = sent && sent.origin === page.origin && sent.pathname === page.pathname ? sent.searchParams.get('request') : null;
-  if (requestId) await ctx.runMutation(internal.outsideAgents.noteRequest, { requestId });
+  if (requestId) await ctx.runMutation(internal.outsideAgents.noteRequest, { requestId, windowId });
   return response;
 }
 

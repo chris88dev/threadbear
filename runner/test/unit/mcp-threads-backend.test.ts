@@ -213,11 +213,11 @@ test('send_message is queued as an agent\'s own kind of message, never the user\
   await s.finish(commandId, { result: JSON.stringify({ state: 'sent', turn: 'turn0002' }) });
   await s.upsert(s.thread('older', 'Fix the billing export', 5, { status: 'running' }));
   await s.say('older', 2, 'user', `${HEADER}\n\nRun it again for November`, { turn: 'turn0002' });
-  await s.say('older', 3, 'assistant', 'Running the export.');
+  await s.say('older', 3, 'assistant', 'Running the export.', { turn: 'turn0002' });
   const during = await sent();
   assert.deepEqual([during.delivery, during.status, during.replied, during.note], ['delivered', 'running', false, undefined]);
   // The turn ends: the thread's words since the send, the sent message left out.
-  await s.say('older', 4, 'assistant', 'November has 52 rows.', { summary: true });
+  await s.say('older', 4, 'assistant', 'November has 52 rows.', { turn: 'turn0002', summary: true });
   await s.upsert(s.thread('older', 'Fix the billing export', 6, { status: 'idle' }));
   const done = await sent();
   assert.deepEqual([done.delivery, done.status, done.replied], ['delivered', 'idle', true]);
@@ -240,12 +240,15 @@ test("a reply is matched to the message it answers, not to another from an agent
   await s.say('older', 3, 'user', `${HEADER}\n\nTwo`, { turn: 'turn0002' });
   await s.say('older', 4, 'assistant', 'To the second.', { turn: 'turn0002', summary: true });
   assert.deepEqual((await look(second)).messages.map((m: Json) => m.text), ['To the second.']);
+  assert.deepEqual((await look(first)).messages.map((m: Json) => m.text), ['To the first.'], "nor what a later turn said");
   // A runner that doesn't say which: by its name, as before.
   const old = await s.send('older', 'Three');
   await s.take(old.commandId);
   await s.finish(old.commandId, { result: JSON.stringify({ state: 'sent' }) });
   await s.say('older', 5, 'user', `${HEADER}\n\nThree`, { turn: 'turn0003' });
   await s.say('older', 6, 'assistant', 'To the third.', { turn: 'turn0003', summary: true });
+  await s.say('older', 7, 'user', 'And the VAT?', { turn: 'turn0004' });
+  await s.say('older', 8, 'assistant', 'To the user.', { turn: 'turn0004', summary: true });
   assert.deepEqual((await look(old)).messages.map((m: Json) => m.text), ['To the third.']);
 });
 
@@ -592,6 +595,24 @@ test("an agent is let in only while the user has opened connecting from Threadbe
   await s.http('GET', '/mcp/oauth/authorize?refuse=beside');
   assert.deepEqual(await s.request('beside'), nobody, 'not by way of a page of its own, either');
   await assert.rejects(s.allow('beside'), /Nobody asked to connect an agent/);
+});
+
+// Codex's second review: noted in whichever opening was there as it finished.
+test('a request still being made as connecting closes never counts in the next opening', async () => {
+  const s = await setup();
+  await s.openConnecting();
+  const run = s.action.runMutation;
+  s.action.runMutation = async (fn, args) => {
+    s.action.runMutation = run;
+    for (const outsideAgents of ['off', 'on']) await s.beat(LAPTOP, { outsideAgents });
+    await s.openConnecting();
+    return run(fn, args);
+  };
+  await s.asks('between');
+  assert.deepEqual(await s.request('between'), { closed: true });
+  await assert.rejects(s.allow('between'), /Nobody asked to connect an agent/);
+  await s.asks('mine');
+  assert.equal((await s.request('mine')).clientName, 'Claude', 'the new opening still takes its own');
 });
 
 test('connecting closes after ten minutes, with the browser that opened it, and as agents are switched off', async (t) => {

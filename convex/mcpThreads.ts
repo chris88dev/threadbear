@@ -425,11 +425,13 @@ export const sent = internalQuery({
     const since = rows.filter((m) => m.seq > afterSeq);
     // The sent message as the runner mirrored it back, when it has: replies
     // are what the agent said after it, not the end of a turn that was
-    // still running when it arrived. By the turn its runner started for it,
-    // or by the agent's name from one that doesn't say.
+    // still running when it arrived, nor in a later one. By the turn its
+    // runner started for it, or, from one that doesn't say, by the agent's
+    // name and up to the next message.
     const { turn } = answerOf(c);
     const mine = since.find((m) => m.role === 'user' && (typeof turn === 'string' ? turns.get(m.seq) === turn : m.text.startsWith(connectedHeader(agent.name))));
-    const replies = mine ? since.filter((m) => m.role === 'assistant' && m.seq > mine.seq) : [];
+    const next = mine && typeof turn !== 'string' ? since.find((m) => m.role === 'user' && m.seq > mine.seq) : undefined;
+    const replies = mine ? since.filter((m) => m.role === 'assistant' && m.seq > mine.seq && (typeof turn === 'string' ? turns.get(m.seq) === turn : !next || m.seq < next.seq)) : [];
     return {
       ...got,
       status: t.status,

@@ -127,20 +127,20 @@ export async function closeConnectWindow(ctx: MutationCtx): Promise<void> {
   for await (const w of ctx.db.query('connectWindows')) await ctx.db.delete('connectWindows', w._id);
 }
 
-/** Whether an agent may start connecting now, for http.ts as its browser arrives. */
+/** The window an agent may start connecting in now, if there is one, for http.ts as its browser arrives. */
 export const connecting = internalQuery({
   args: {},
-  returns: v.boolean(),
-  handler: async (ctx) => (await openWindow(ctx)) !== undefined,
+  returns: v.union(v.id('connectWindows'), v.null()),
+  handler: async (ctx) => (await openWindow(ctx))?._id ?? null,
 });
 
-/** One did, and this is its request: the window's from here on. */
+/** One did, and this is its request: that window's from here on. Not another's, opened while it was being made. */
 export const noteRequest = internalMutation({
-  args: { requestId: v.string() },
+  args: { requestId: v.string(), windowId: v.id('connectWindows') },
   returns: v.null(),
-  handler: async (ctx, { requestId }) => {
+  handler: async (ctx, { requestId, windowId }) => {
     const w = await openWindow(ctx);
-    if (w && w.requests.length < REQUESTS_MAX) await ctx.db.patch('connectWindows', w._id, { requests: [...w.requests, requestId] });
+    if (w?._id === windowId && w.requests.length < REQUESTS_MAX) await ctx.db.patch('connectWindows', w._id, { requests: [...w.requests, requestId] });
     return null;
   },
 });

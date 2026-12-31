@@ -548,15 +548,16 @@ preflight, `mcp:authorize` and `mcp:createApiKey` refuse, no tool runs, and
 no command it left waiting is handed out. The website's pages say it's off.
 
 Connecting has to start from the website's Connected agents page. Connect an
-agent there calls `mcp:openConnecting`, which puts one row in `connectWindows`:
-good for ten minutes, while the browser that opened it stays signed in.
-`/mcp/oauth/authorize`, where an agent sends the browser, only makes a request
-while there is one, and `http.ts` then adds the request's id to it. Outside that
-it sends the browser to `/connect?request=closed`. `mcp:authorize` allows only a
-request on the row, and deletes the row as it does, in one mutation
-(`useConnecting`). A heartbeat that says off deletes it too. So a link somebody
-sent has nothing to allow, even if its page makes the owner go and open
-connecting, as that request came first.
+agent there calls `mcp:openConnecting`, which puts one row in
+`connectWindows`: good for ten minutes, while the browser that opened it stays
+signed in. `/mcp/oauth/authorize`, where an agent sends the browser, only
+makes a request while there is one, and `http.ts` then adds the request's id
+to that same row (not to one opened while the request was being made). Outside
+that it sends the browser to `/connect?request=closed`. `mcp:authorize` allows
+only a request on the row, and deletes the row as it does, in one mutation
+(`useConnecting`). A heartbeat that says off deletes it too. So a link
+somebody sent has nothing to allow, even if its page makes the owner go and
+open connecting, as that request came first.
 
 The tools call internal functions in `convex/mcpThreads.ts`. Every call
 starts at `mcpThreads:admit`, which checks the switch, the sign-in, that the
@@ -576,7 +577,8 @@ checks all of that again but the count.
 - `send_message({ thread_id, text, wait_seconds? })`: queues an `outside`
   command, then looks at `mcpThreads:sent` every 1.5 seconds, for 20 seconds
   unless told otherwise and never more than 45, until the thread has replied
-  and its turn is over. `delivery` is `pending` until the runner takes it, then
+  and its turn is over. It gives what was said in the turn the message started,
+  and nothing from a later one. `delivery` is `pending` until the runner takes it, then
   `delivered`, `kept` (not on Claude, so nothing acted on it) or `failed`, with
   a `note` in words.
 - `start_thread({ text, title?, place_id? })`: queues the same kind of command
