@@ -5717,14 +5717,25 @@ export class ConvexSync {
       const v = this.backendApiVersion ?? 0;
       for (const d of docs) this.batched.set(d.threadId, d);
       for (let i = 0; i < docs.length; i += SYNC_BATCH) {
+        // One changed while it waited goes as it is now: never first as it was,
+        // which may be on offer or shared when it isn't any more.
+        for (let k = i; k < Math.min(i + SYNC_BATCH, docs.length); k++) {
+          const id = docs[k]!.threadId;
+          this.batched.delete(id);
+          docs[k] = this.dirty.get(id) ?? docs[k]!;
+          this.dirty.delete(id);
+        }
+        // As the backend is known to be now: the first heartbeat may have said
+        // since the flush began, and what a change is weighed against (onItsWay)
+        // goes by that too.
+        const rowV = this.backendApiVersion ?? 0;
         // Not a thread that moved away since the flush began, as an earlier
         // batch was going up: its row is the other runner's now, and the
         // owner key's write would take it back (Codex's review, 19 Nov).
-        const batch = docs.slice(i, i + SYNC_BATCH).filter((d) => !this.deps.movedAway?.(d.threadId)).map((d) => forBackend(d, v, this.deps.clock.now()));
-        for (const d of docs.slice(i, i + SYNC_BATCH)) this.batched.delete(d.threadId);
+        const batch = docs.slice(i, i + SYNC_BATCH).filter((d) => !this.deps.movedAway?.(d.threadId)).map((d) => forBackend(d, rowV, this.deps.clock.now()));
         if (!batch.length) continue;
         for (const d of batch) {
-          this.writing.set(d.threadId, { digest: rowDigest(d, v).entry, steady: steadyDigest(d), by: me });
+          this.writing.set(d.threadId, { digest: rowDigest(d, rowV).entry, steady: steadyDigest(d), by: me });
           this.linkOnItsWay(d);
         }
         unsure = batch.map((d) => d.threadId);
@@ -5734,7 +5745,7 @@ export class ConvexSync {
         // across starts), so its next change, or the next start, tries it again.
         for (const d of batch) {
           this.doneWriting(d.threadId, me);
-          if (!left.has(d.threadId)) this.recordSent(d, v);
+          if (!left.has(d.threadId)) this.recordSent(d, rowV);
           else {
             this.sent.delete(d.threadId);
             this.lastWrite.delete(d.threadId);

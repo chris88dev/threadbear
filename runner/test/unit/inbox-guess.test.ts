@@ -654,6 +654,13 @@ test('a thread an agent outside Threadbear wrote in stays, so it can read the re
   await until(() => h.lines().filter((l) => l.kind === 'guess').length === 2, 'both guesses');
   assert.equal(h.asked.length, 0);
   assert.deepEqual([started, helper].map((id) => h.runner.get(id).archivedAt), [undefined, undefined]);
+  // A plan of its he approves isn't him writing: the hold stays, and so does this.
+  h.runner.send(started, 'Go ahead', [], { notOwner: true, mikesAct: true });
+  assert.ok(h.runner.threads.get(started)!.rec.outside);
+  assert.equal(h.runner.agentWroteHere(h.runner.threads.get(started)!), true);
+  finish(h, started);
+  await until(() => h.lines().filter((l) => l.kind === 'guess').length === 3, 'its guess');
+  assert.equal(h.runner.get(started).archivedAt, undefined);
   // His own message ends that: judged as any thread of his.
   h.runner.send(started, 'And the lint');
   finish(h, started);

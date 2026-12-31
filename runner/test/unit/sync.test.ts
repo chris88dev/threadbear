@@ -1947,8 +1947,33 @@ test('a thread taken off offer while its row waits behind an earlier batch goes 
   // At once, not held back as a change of preview is.
   h.clock.advance(SYNC_COALESCE_MS);
   await tick(10);
-  assert.equal(sent().flat().findLast((t) => t.threadId === later)!.offered, undefined);
+  // Nor first as it was: an agent could read the thread until the next write.
+  assert.deepEqual(sent().flat().filter((t) => t.threadId === later).map((t) => t.offered), [undefined, undefined]);
   assert.ok(sent().flat().findLast((t) => t.threadId === ids.find((id) => first.has(id)))!.offered);
+  await sync.stop();
+});
+
+test("rows waiting behind an earlier batch go up whole once the first heartbeat says what the backend takes", async () => {
+  let beat: (() => void) | undefined;
+  let release: (() => void) | undefined;
+  const { h, sync, calls } = setupFull({
+    apiVersion: BACKEND_API_VERSION,
+    hold: (fn) => (fn === 'sync:heartbeat' && !beat ? new Promise<void>((r) => (beat = r)) : fn === 'sync:upsertThreads' && !release ? new Promise<void>((r) => (release = r)) : undefined),
+  });
+  const ids = Array.from({ length: SYNC_BATCH + 1 }, (_, i) => h.runner.create({ text: `thread ${i}`, cwd: h.cfg.defaults.cwd, accountId: 'claude-3', startedBy: { kind: 'tool', label: 'Sentry' } }).thread.id);
+  const sent = () => calls.filter((c) => c.fn === 'sync:upsertThreads').map((c) => c.args.threads as ThreadDoc[]);
+  sync.start();
+  void sync.flushNow();
+  await tick(10);
+  assert.ok(beat && release, 'both are on their way');
+  assert.equal(sent()[0]![0]!.startedBy, undefined, 'not before the backend said it takes it');
+  beat!();
+  await tick(10);
+  release!();
+  await tick(10);
+  h.clock.advance(SYNC_COALESCE_MS);
+  await tick(10);
+  assert.deepEqual(ids.filter((id) => !sent().flat().findLast((t) => t.threadId === id)?.startedBy), []);
   await sync.stop();
 });
 

@@ -176,9 +176,9 @@ export const outsidePart = {
     const log = this.store.log(st.rec.id);
     for (let to = log.lastSeq; to >= log.firstSeq; to -= 200) {
       for (const e of log.read(Math.max(log.firstSeq, to - 199), to).reverse()) {
-        if (e.type !== 'user.message') continue;
-        if (connectedAgentName(e.text) !== undefined) return true;
-        if (fromMike(e.text, e)) return false;
+        // Not "a message of his": a plan he approved looks like one, and leaves the hold on.
+        if (e.type === 'system.note' && holdOfNote(String(e.text)) === null) return false;
+        if (e.type === 'user.message' && connectedAgentName(e.text) !== undefined) return true;
       }
     }
     return false;
