@@ -5024,6 +5024,8 @@ export class ConvexSync {
     }
     let cursor: string | null = null;
     for (let i = 0; i < MAX_LIST_PAGES; i++) {
+      // Stopped meanwhile: the next release may have made threads since that aren't in `keep`.
+      if (!this.running) return;
       const got = await this.paged('mutation', 'sync:prune', args, cursor);
       if (got === OLD_BACKEND) {
         await this.post('mutation', 'sync:prune', args);
@@ -5200,6 +5202,8 @@ export class ConvexSync {
     this.heads.clear();
     this.arrivedFrom.clear();
     // Nor any history, whatever a flush sent before this was heard.
+    // Taken off one by one, so a release stopped as it hears this says so too.
+    for (const id of [...(this.filled ?? [])]) this.unfill(id);
     this.filled = new Set();
     this.saveFilled();
     this.lastWrite.clear();
@@ -5730,6 +5734,7 @@ export class ConvexSync {
         // And those finishing on the release before: their rows aren't stale.
         const keep = [...new Set([...this.allIds(), ...(this.deps.elsewhereIds?.() ?? [])])];
         await this.prune(key, keep);
+        if (!this.running) return;
         prependAll(messages, await this.catchUp());
         this.full = false;
         this.fullAt = this.deps.clock.now();

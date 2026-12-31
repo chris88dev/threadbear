@@ -20,6 +20,7 @@ function setup(opts: { apiVersion?: number; firstSeen?: () => boolean; heads?: {
   const firstSeen = { value: false };
   const failing: { value?: string } = {};
   const holdRemove: { value?: Promise<void> } = {};
+  const holdPrune: { value?: Promise<void> } = {};
   const holdUpsert: { value?: Promise<void> } = {};
   const failUpsert = { value: false };
   const icon: { value?: string } = {};
@@ -51,6 +52,7 @@ function setup(opts: { apiVersion?: number; firstSeen?: () => boolean; heads?: {
         calls.push({ kind, fn, args });
         if (fn === failing.value) throw new Error('down');
         if (fn === 'sync:removeThreads' && holdRemove.value) await holdRemove.value;
+        if (fn === 'sync:prune' && holdPrune.value) await holdPrune.value;
         if (fn === 'sync:upsertThreads' && holdUpsert.value) await holdUpsert.value;
         if (fn === 'sync:upsertThreads' && failUpsert.value) throw new Error('down');
         if (fn === 'sync:heartbeat') {
@@ -73,7 +75,7 @@ function setup(opts: { apiVersion?: number; firstSeen?: () => boolean; heads?: {
     });
   const named = (fn: string) => calls.filter((c) => c.fn === fn);
   const docs = () => named('sync:upsertThreads').flatMap((c) => c.args.threads as ThreadDoc[]);
-  return { h, make, calls, named, docs, cachePath, firstSeen, failing, holdRemove, holdUpsert, failUpsert, icon, rejectIcon, apiVersion, shared, elsewhere, moved };
+  return { h, make, calls, named, docs, cachePath, firstSeen, failing, holdRemove, holdPrune, holdUpsert, failUpsert, icon, rejectIcon, apiVersion, shared, elsewhere, moved };
 }
 
 const settle = async () => {
@@ -1168,6 +1170,24 @@ test('a full write still going as its release hands over prunes nothing', async 
   await flushing;
   await stopping;
   assert.deepEqual(s.named('sync:prune'), []);
+});
+
+test('a prune under way as its release stops asks for no more pages', async () => {
+  const s = setup({ paged: true, heads: [] });
+  s.h.runner.create({ text: 'one', cwd: s.h.cfg.defaults.cwd, accountId: 'claude-3' });
+  let release = () => {};
+  s.holdPrune.value = new Promise<void>((r) => (release = r));
+  const old = s.make();
+  old.start();
+  await settle();
+  const flushing = old.flushNow();
+  for (let i = 0; i < 10 && !s.named('sync:prune').length; i++) await settle();
+  assert.equal(s.named('sync:prune').length, 1);
+  const stopping = old.stop();
+  release();
+  await flushing;
+  await stopping;
+  assert.equal(s.named('sync:prune').length, 1);
 });
 
 // The thread that's taken out is still noted when the runner is stopped first.
