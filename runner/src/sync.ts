@@ -5414,6 +5414,16 @@ export class ConvexSync {
     return { digest: rowDigest(row, v).entry, steady: steadyDigest(row) };
   }
 
+  // A row that waited its turn, on offer to agents outside only if its thread
+  // still is: made private or deleted meanwhile, it would be theirs to read
+  // until the next flush. Any other change to it goes with that one, as a row
+  // has to be there before it says it needs Mike (mark).
+  private asOffered(doc: ThreadDoc): ThreadDoc {
+    if (!doc.offered || this.deps.outsideAgents?.offered(doc.threadId)) return doc;
+    const { offered: _offered, ...row } = doc;
+    return row;
+  }
+
   private doneWriting(threadId: string, by: symbol): void {
     if (this.writing.get(threadId)?.by === by) this.writing.delete(threadId);
   }
@@ -5717,14 +5727,6 @@ export class ConvexSync {
       const v = this.backendApiVersion ?? 0;
       for (const d of docs) this.batched.set(d.threadId, d);
       for (let i = 0; i < docs.length; i += SYNC_BATCH) {
-        // One changed while it waited goes as it is now: never first as it was,
-        // which may be on offer or shared when it isn't any more.
-        for (let k = i; k < Math.min(i + SYNC_BATCH, docs.length); k++) {
-          const id = docs[k]!.threadId;
-          this.batched.delete(id);
-          docs[k] = this.dirty.get(id) ?? docs[k]!;
-          this.dirty.delete(id);
-        }
         // As the backend is known to be now: the first heartbeat may have said
         // since the flush began, and what a change is weighed against (onItsWay)
         // goes by that too.
@@ -5732,7 +5734,8 @@ export class ConvexSync {
         // Not a thread that moved away since the flush began, as an earlier
         // batch was going up: its row is the other runner's now, and the
         // owner key's write would take it back (Codex's review, 19 Nov).
-        const batch = docs.slice(i, i + SYNC_BATCH).filter((d) => !this.deps.movedAway?.(d.threadId)).map((d) => forBackend(d, rowV, this.deps.clock.now()));
+        const batch = docs.slice(i, i + SYNC_BATCH).filter((d) => !this.deps.movedAway?.(d.threadId)).map((d) => forBackend(this.asOffered(d), rowV, this.deps.clock.now()));
+        for (const d of docs.slice(i, i + SYNC_BATCH)) this.batched.delete(d.threadId);
         if (!batch.length) continue;
         for (const d of batch) {
           this.writing.set(d.threadId, { digest: rowDigest(d, rowV).entry, steady: steadyDigest(d), by: me });

@@ -1921,7 +1921,7 @@ test('a thread taken off offer while its row waits behind an earlier batch goes 
     outside,
     hold: (fn) => (holding && fn === 'sync:upsertThreads' && !release ? new Promise<void>((r) => (release = r)) : undefined),
   });
-  const ids = Array.from({ length: SYNC_BATCH + 1 }, (_, i) => h.runner.create({ text: `thread ${i}`, cwd: h.cfg.defaults.cwd, accountId: 'claude-3' }).thread.id);
+  const ids = Array.from({ length: SYNC_BATCH + 2 }, (_, i) => h.runner.create({ text: `thread ${i}`, cwd: h.cfg.defaults.cwd, accountId: 'claude-3' }).thread.id);
   const sent = () => calls.filter((c) => c.fn === 'sync:upsertThreads').map((c) => c.args.threads as ThreadDoc[]);
   const offer = async (to: string[]) => {
     outside.offers = Object.fromEntries(to.map((id) => [id, '/w/shop']));
@@ -1938,18 +1938,46 @@ test('a thread taken off offer while its row waits behind an earlier batch goes 
   await tick(10);
   assert.ok(release, 'the first batch is on its way');
   const first = new Set(sent().at(-1)!.map((t) => t.threadId));
-  const later = ids.find((id) => !first.has(id))!;
-  assert.ok(later);
+  const [later, gone] = ids.filter((id) => !first.has(id)) as [string, string];
+  assert.ok(later && gone);
   // Its folder made private meanwhile: back to the row the backend has.
-  await offer(ids.filter((id) => id !== later));
+  await offer(ids.filter((id) => id !== later && id !== gone));
+  h.runner.delete(gone);
   release!();
   await tick(10);
   // At once, not held back as a change of preview is.
   h.clock.advance(SYNC_COALESCE_MS);
   await tick(10);
   // Nor first as it was: an agent could read the thread until the next write.
-  assert.deepEqual(sent().flat().filter((t) => t.threadId === later).map((t) => t.offered), [undefined, undefined]);
+  assert.deepEqual(sent().flat().filter((t) => (t.threadId === later || t.threadId === gone) && t.offered), []);
   assert.ok(sent().flat().findLast((t) => t.threadId === ids.find((id) => first.has(id)))!.offered);
+  await sync.stop();
+});
+
+test('a thread changed back while its row waits behind an earlier batch ends as it is, not as it was for a moment', async () => {
+  let holding = false;
+  let release: (() => void) | undefined;
+  const { h, sync, calls } = setupFull({ hold: (fn) => (holding && fn === 'sync:upsertThreads' && !release ? new Promise<void>((r) => (release = r)) : undefined) });
+  const ids = Array.from({ length: SYNC_BATCH + 1 }, (_, i) => h.runner.create({ text: `thread ${i}`, title: 'Before', cwd: h.cfg.defaults.cwd, accountId: 'claude-3' }).thread.id);
+  const sent = () => calls.filter((c) => c.fn === 'sync:upsertThreads').map((c) => c.args.threads as ThreadDoc[]);
+  const settle = async () => {
+    await tick(10);
+    h.clock.advance(SYNC_COALESCE_MS);
+    await tick(10);
+  };
+  sync.start();
+  await settle();
+  await sync.flushNow();
+  holding = true;
+  for (const threadId of ids) h.runner.update({ threadId, title: 'After' });
+  await settle();
+  assert.ok(release, 'the first batch is on its way');
+  const first = new Set(sent().at(-1)!.map((t) => t.threadId));
+  const later = ids.find((id) => !first.has(id))!;
+  h.runner.update({ threadId: later, title: 'Before' });
+  release!();
+  await settle();
+  assert.deepEqual(ids.filter((id) => sent().flat().findLast((t) => t.threadId === id)!.title !== (id === later ? 'Before' : 'After')), []);
   await sync.stop();
 });
 
