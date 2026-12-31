@@ -1023,6 +1023,102 @@ test('a thread kept by the release before has what it wrote during the handover 
   await again.stop();
 });
 
+// 29 Dec 2026: the sync of a release handing over is stopped without waiting for
+// its flush, and its threads let go. The flush then noted a new thread's history
+// as up, and wrote the file with only the threads still there, so the new
+// release sent every thread's whole history again.
+test('a flush still finishing as its threads are let go leaves the others noted as up', async () => {
+  const s = setup();
+  const t = s.h.runner.create({ text: 'long since up', cwd: s.h.cfg.defaults.cwd, accountId: 'claude-3' }).thread;
+  await firstStart(s);
+  const old = s.make();
+  old.start();
+  await settle();
+  s.h.clock.advance(SETTLE_MS);
+  await settle();
+  await old.flushNow();
+  s.h.runner.create({ text: 'new as it hands over', cwd: s.h.cfg.defaults.cwd, accountId: 'claude-3' });
+  let release = () => {};
+  s.holdUpsert.value = new Promise<void>((r) => (release = r));
+  const flushing = old.flushNow();
+  await settle();
+  const stopping = old.stop();
+  await s.h.runner.letGo(s.h.runner.threads.get(t.id)!);
+  s.holdUpsert.value = undefined;
+  release();
+  await flushing;
+  await stopping;
+  s.h.runner.adopt(t.id);
+  s.calls.length = 0;
+  const next = s.make();
+  next.start();
+  await settle();
+  s.h.clock.advance(SETTLE_MS);
+  await settle();
+  await next.flushNow();
+  const again = s.named('sync:appendMessages').flatMap((c) => c.args.messages as { threadId: string; text: string }[]).filter((m) => m.threadId === t.id && m.text === 'long since up');
+  assert.deepEqual(again, []);
+  await next.stop();
+});
+
+// The smaller half of it: a new release's own save dropped each thread still
+// finishing on the one before, so a second restart sent that thread whole.
+test('a thread still on the release before stays noted as up when this one saves', async () => {
+  const s = setup();
+  const t = s.h.runner.create({ text: 'a long turn', cwd: s.h.cfg.defaults.cwd, accountId: 'claude-3' }).thread;
+  await firstStart(s);
+  await s.h.runner.letGo(s.h.runner.threads.get(t.id)!);
+  s.elsewhere.add(t.id);
+  const second = s.make();
+  second.start();
+  await settle();
+  s.h.runner.create({ text: 'new meanwhile', cwd: s.h.cfg.defaults.cwd, accountId: 'claude-3' });
+  s.h.clock.advance(SETTLE_MS);
+  await settle();
+  await second.flushNow();
+  await second.stop();
+  const third = s.make();
+  third.start();
+  await settle();
+  s.calls.length = 0;
+  s.elsewhere.delete(t.id);
+  s.h.runner.adopt(t.id);
+  s.h.clock.advance(SETTLE_MS);
+  await settle();
+  await third.flushNow();
+  const again = s.named('sync:appendMessages').flatMap((c) => c.args.messages as { threadId: string; text: string }[]).filter((m) => m.threadId === t.id && m.text === 'a long turn');
+  assert.deepEqual(again, []);
+  await third.stop();
+});
+
+// Not for one that's gone from here: back again, it needs its whole history.
+test('a thread that moved away and came back has its whole history sent', async () => {
+  const s = setup();
+  const t = s.h.runner.create({ text: 'there and back', cwd: s.h.cfg.defaults.cwd, accountId: 'claude-3' }).thread;
+  await firstStart(s);
+  await s.h.runner.letGo(s.h.runner.threads.get(t.id)!);
+  s.moved.add(t.id);
+  const away = s.make();
+  away.start();
+  await settle();
+  s.h.clock.advance(SETTLE_MS);
+  await settle();
+  await away.flushNow();
+  await away.stop();
+  s.moved.delete(t.id);
+  s.h.runner.adopt(t.id);
+  s.calls.length = 0;
+  const back = s.make();
+  back.start();
+  await settle();
+  s.h.clock.advance(SETTLE_MS);
+  await settle();
+  await back.flushNow();
+  const sent = s.named('sync:appendMessages').flatMap((c) => c.args.messages as { threadId: string; text: string }[]).map((m) => m.text);
+  assert.ok(sent.includes('there and back'), JSON.stringify(sent));
+  await back.stop();
+});
+
 // From Codex's review of that fix: where the gap starts was kept only in
 // memory, and the file saved the head its live messages had moved on to,
 // so a second restart before the thread came across lost the gap.

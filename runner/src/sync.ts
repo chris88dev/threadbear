@@ -4772,6 +4772,8 @@ export class ConvexSync {
     this.imagesDue.delete(threadId);
     this.imagesDrop.delete(threadId);
     this.pendingImages = this.pendingImages.filter((i) => i.threadId !== threadId);
+    this.forgetFilled(threadId);
+    this.saveFilled();
   }
 
   // Everything this runner keeps about a thread's row and what's queued for
@@ -5678,11 +5680,11 @@ export class ConvexSync {
           removedNow.add(id);
           this.removing.delete(id);
           this.removedFromFile.delete(id);
-          // Its messages went with it: one that turns up again gets its whole history.
-          this.filledThreads().delete(id);
+          this.forgetFilled(id);
           this.linkSent.delete(id);
           this.heldForRow.delete(id);
         }
+        this.saveFilled();
         this.noteSent();
       }
       for (const name of lists) {
@@ -6336,6 +6338,8 @@ export class ConvexSync {
   // Which threads' whole history is up on this deployment, from statePath
   // ({ histories: { [url]: threadId[] } }); kept in memory once read.
   private filled?: Set<string>;
+  // Taken out of the file though the thread isn't here (removed, or moved away).
+  private takenOut = new Set<string>();
 
   private filledThreads(): Set<string> {
     if (this.filled) return this.filled;
@@ -6352,11 +6356,20 @@ export class ConvexSync {
     return this.filled;
   }
 
+  // Its messages went with its row: one that turns up again gets its whole history.
+  private forgetFilled(id: string): void {
+    this.filledThreads().delete(id);
+    this.takenOut.add(id);
+  }
+
   // After the append that carried them went through.
   private markFilled(threadIds: string[]): void {
     if (!threadIds.length) return;
     const filled = this.filledThreads();
-    for (const id of threadIds) filled.add(id);
+    for (const id of threadIds) {
+      filled.add(id);
+      this.takenOut.delete(id);
+    }
     this.saveFilled();
   }
 
@@ -6411,12 +6424,20 @@ export class ConvexSync {
       let state: { histories?: Record<string, string[]> } = {};
       try {
         state = JSON.parse(fs.readFileSync(this.deps.statePath, 'utf8'));
-      } catch {
-        // first write
+      } catch (e) {
+        // None yet, or half a file: written afresh. One that just can't be read
+        // now is left, or the others' threads would be lost from it.
+        if ((e as NodeJS.ErrnoException).code !== undefined && (e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
       }
-      // Only threads that still exist, so the file doesn't grow for ever.
+      // Only its own threads are this runner's to say: at a handover two
+      // releases share the file, and a flush the old one was still finishing
+      // could write it back with just the few it kept, so the new one sent
+      // every thread's history again (the likely cause of 29 Dec 2026, when
+      // about 700,000 messages went up a second time).
       const live = new Set(this.allIds());
-      const histories = { ...(state.histories ?? {}), [this.deps.config.url ?? '']: [...filled].filter((id) => live.has(id)) };
+      const url = this.deps.config.url ?? '';
+      const others = (state.histories?.[url] ?? []).filter((id) => !live.has(id) && !this.takenOut.has(id));
+      const histories = { ...(state.histories ?? {}), [url]: [...others, ...[...filled].filter((id) => live.has(id))] };
       atomicWriteFileSync(this.deps.statePath, JSON.stringify({ histories }, null, 2) + '\n');
     } catch (e) {
       this.deps.log.warn('could not record which histories are up', { error: String(e) });

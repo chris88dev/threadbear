@@ -9,7 +9,7 @@ import { boundedReviewResult } from './reviewResult';
 import { ConvexError, v, type GenericValidator, type Infer } from 'convex/values';
 import { internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from './_generated/server';
 import type { Doc, Id } from './_generated/dataModel';
-import { changingRelease, cloudPlace, movable, releaseName, type CloudPlace } from './cloudControl';
+import { changingRelease, cloudPlace, movable, placeOf, releaseName, type CloudPlace } from './cloudControl';
 import { internal } from './_generated/api';
 import { mailReply, messageButton, NOTE_CARD_KINDS, noteCardSent, type NoteCardKind, projectTask, taskActivityItem, taskActivityPage, resetHint, runnerDefaults, screenKept, taskBadgeValidator, taskBadgesValidator, TASK_BADGES_MAX, TASK_BADGE_VIEW_MAX, agentFinishedValidator, AGENT_FINISHED_MAX, threadFields, updateFailedValidator, usagePool, usageResets, userPrefsPatch, userPrefsSnapshot, views } from './schema';
 import { API_VERSION } from './version';
@@ -2003,7 +2003,10 @@ export const heartbeat = mutation({
     // "+////" once crashed the app's date parser; Daybreak, 7 Nov 2026).
     // The app checks them too, for rows written before this.
     if (!caller.owner) runner = { ...runner, startedAt: isIsoTime(runner.startedAt) ? runner.startedAt : '', threadCount: wholeIn(runner.threadCount, 1_000_000) ? runner.threadCount : 0 };
-    const name = caller.owner ? runner.name : await uniqueName(ctx, runner.runnerId, runner.name);
+    // Read once: it holds Cloud's sealed keys, so it's big for a call every
+    // runner makes each minute (it doubled what they all cost, 29 Dec 2026).
+    let host = await ctx.db.query('cloudHosts').first();
+    const name = caller.owner ? runner.name : await uniqueName(ctx, runner.runnerId, runner.name, host);
     const existing = await ctx.db
       .query('runners')
       .withIndex('by_runnerId', (q) => q.eq('runnerId', runner.runnerId))
@@ -2040,7 +2043,7 @@ export const heartbeat = mutation({
     const row = { ...runner, name, lastSeenAt: Date.now(), ...(caller.owner ? { byOwner: true } : {}) };
     // A new cloud runner's first heartbeat, or its first on the release it's
     // being moved to: it's up (cloudHostMachine.ts).
-    const booting = !caller.owner && caller.keyId ? await ctx.db.query('cloudHosts').first() : null;
+    const booting = !caller.owner && caller.keyId ? host : null;
     if (!caller.owner && booting && booting.keyId === caller.keyId) {
       const state = booting.hostState;
       // The new machine of a move: the old one was deleted before that was made.
@@ -2049,8 +2052,9 @@ export const heartbeat = mutation({
       // Only one that says it's on the release being put back. From before 196
       // none says, and any other may be the one that's about to be stopped.
       else if (state.kind === 'reverting' && runner.release === releaseName(booting.commit)) await cloudHost.send(ctx, booting._id, { type: 'BACK' });
+      if (state.kind !== 'ready') host = await ctx.db.query('cloudHosts').first();
     }
-    const grant = await cloudPlace(ctx);
+    const grant = placeOf(host);
     const seconds = Number(process.env.CLOUD_RUNNER_IDLE_SECONDS);
     // The authenticated runner can still idle when Fly access expires.
     const cloudIdle: { machineId: string; seconds: number; changing?: true } | undefined = !caller.owner && grant?.runnerId === runner.runnerId && caller.keyId === grant.keyId
@@ -2140,12 +2144,12 @@ export const heartbeat = mutation({
 // left goes by its runner id. One that looks like another runner's
 // (nameSkeleton: case, "rn" for "m", 0 for O, 1 for l) gets its id after it,
 // and the name it ends with is checked the same way.
-async function uniqueName(ctx: MutationCtx, runnerId: string, raw: string): Promise<string> {
+async function uniqueName(ctx: MutationCtx, runnerId: string, raw: string, host: Doc<'cloudHosts'> | null): Promise<string> {
   const name = normalName(raw) || runnerId;
   const taken = new Set<string>();
   // A cloud runner that's been deleted keeps its row, for its threads, but not
   // its name: the next one is Cloud again. There's one at a time (cloudHost.ts).
-  const cloud = (await ctx.db.query('cloudHosts').first())?.runnerId;
+  const cloud = host?.runnerId;
   const deleted = (id: string) => id !== cloud && /^cloud-[0-9a-f]{8}$/.test(id);
   for await (const r of ctx.db.query('runners')) if (r.runnerId !== runnerId && !deleted(r.runnerId)) taken.add(nameSkeleton(r.name));
   // The base is cut so the suffix always fits; a few tries, then the id alone
