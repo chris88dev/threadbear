@@ -32,8 +32,8 @@ When you open a PR:
   website tests (`runner.yml`), the desktop app's build and specs
   (`desktop.yml`) and the same ESLint check `./check.sh` runs (`lint.yml`),
   each when it touches what that one covers.
-- Keep the docs true: [docs/guide.md](docs/guide.md) when it changes what
-  someone sees or does, [docs/on-your-mac.md](docs/on-your-mac.md) when it adds
+- Keep the docs true: the section's file in [docs/guide/](docs/guide.md) when
+  it changes what someone sees or does, [docs/on-your-mac.md](docs/on-your-mac.md) when it adds
   a file, a timer, something it reads or a network call, and
   [docs/forking.md](docs/forking.md) when it adds or moves a feature.
 - Desktop app changes go in `desktop/`, the GPUI app. The old Swift app

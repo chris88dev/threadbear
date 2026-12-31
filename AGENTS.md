@@ -12,7 +12,8 @@ the doc that owns it ("Doing X? Read Y"). Put detail there and link it, not here
 - `convex/`: the mirror other runners, the iPhone app (`ios/`) and the website (`web/`)
   read (docs/convex-backend.md, ios/README.md, docs/website.md). `site/`: the landing
   page, its own package; each release gets a What's new entry (docs/changelog.md).
-- `docs/guide.md` is the user guide. `docs/archive/` holds finished plans, as history.
+- `docs/guide/` is the user guide, a file per section (index: `docs/guide.md`).
+  `docs/archive/` holds finished plans, as history.
   The app was called Threadbare until 27 Oct 2026; old `THREADBARE_*` names still work.
 
 This is written for Mike's copy. The machines it names (the M5, `bruce`, `cloud`,
@@ -105,7 +106,8 @@ tinker-desk '~/.local/bin/desk "<cmd>"'`), removed after. How: features/README.m
   done card) needs a scenario in `runner/test/unit/scenarios.test.ts`.
 - A change to what the desktop app does gets a spec in `features/`; one to how the
   transcript folds keeps the golden tests happy (`desktop/core/tests/golden`).
-- Keep true: `docs/guide.md` (what a user sees or does); `docs/on-your-mac.md` (files
+- Keep true: the section's file in `docs/guide/`, not the index (what a user sees or
+  does); `docs/on-your-mac.md` (files
   outside the repo, timers, what it reads, network calls: a stranger's agent checks the
   code against it); `docs/forking.md` (where features live, anything of Mike's in the
   code; what only his setup needs goes in his runner.json). A plugin here
