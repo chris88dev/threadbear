@@ -4412,9 +4412,11 @@ If the thread's computer is asleep, a message waits and goes when it wakes.
 There are limits on how much each connection can send, start and read.
 
 Connected agents lists each connection and key with when it was last used.
-**Disconnect** stops it at once, and drops anything it sent that hasn't been
-picked up. Turning the experiment off does that for all of them, and keeps the
-list for when you turn it on again. A connection also ends when the browser you
+**Disconnect** stops it reading or sending anything more at once, and drops
+anything it sent that your computer hasn't picked up. A message already waiting
+in a thread there still runs, held as above. Turning the experiment off stops
+all of them, that kind of message too, and keeps the list for when you turn it
+on again. A connection also ends when the browser you
 allowed it from is signed out in Settings > Phone & browser, or when that
 browser's sign-in runs out.
 

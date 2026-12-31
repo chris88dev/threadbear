@@ -227,9 +227,12 @@ and counts nowhere as Mike's words (`sentByAgent`). Every app reads the first
 line and draws it as an agent's message, named, with no thread to open. Under
 it the agent alone is told that it came from an agent and is never Mike's
 approval (`CONNECTED_AGENT_RULES`). The command's `result` is
-`{ state }`: `sent`, `queued` (behind a running turn), `started`, or `kept` on a
+`{ state, turn? }`: `sent`, `queued` (behind a running turn), `started`, or `kept` on a
 thread that doesn't run on Claude, where it waits for Mike's next message as an
-email does and the tool's answer says so.
+email does and the tool's answer says so. `turn` is the start of the id of the
+turn it starts, as its rows in the backend carry it, so the reply the tool waits
+for is the one to that message (from a runner that doesn't say, the first after a
+message from an agent of that name).
 
 A new thread always runs on Claude (`onlyProvider`): in the folder's own pool or
 the usual pick when that's a Claude login, else any Claude login that works,
@@ -245,8 +248,10 @@ one), or one in a project with a private folder. The backend shows and takes
 messages only for rows with it, and drops it from what it gives a phone, a
 browser or another runner. A place is a folder or project of a thread on offer,
 given to the agent as a hashed id, so no path it sends is ever used; with none,
-a new thread starts in the main Mac's usual folder. A thread that isn't on offer
-is answered as one that isn't there.
+a new thread starts in the main Mac's usual folder. The runner looks at the folder
+again as it starts one, where it really leads and not from an answer it kept, and
+starts the thread there. A thread that isn't on offer is answered as one that
+isn't there, on a computer that's off or behind too.
 
 **Off, older and disconnected.** Each runner's heartbeat carries
 `outsideAgents: "on" | "off"`, from API 203. The main Mac's is the switch for
@@ -257,7 +262,16 @@ before) is never queued an `outside` command. The switch, the sign-in that
 allowed the connection and the connection itself are asked about at each tool
 call, at each look while a call waits for a reply, and again as a runner takes
 the command. Switching off or disconnecting also fails whatever is still
-waiting (`dropOutsideCommands`).
+waiting (`dropOutsideCommands`). A sign-in that's revoked, or runs out, takes its
+connections out of the component too (`outsideAgents:dropConnections`), so they
+can't refresh either.
+
+A message a runner has already put in a thread's queue goes by the switch there
+once more as it leaves the queue, and as it's handed over (`agentSwitchedOff`):
+off, it's dropped, one kept for a Codex thread's next message included, and a note
+in the thread says so. What a held thread itself says to others still goes, held.
+A disconnect doesn't reach that far: the runner isn't told of one, so what it
+has taken still runs.
 
 **On to another runner.** A held thread's words carry `outside: "mcp"` to other
 threads as an email's do. A runner from before API 203 would take that mark for
@@ -273,7 +287,7 @@ These stay open:
   and runs commands that Auto's check lets through, and the agent that wrote to
   it reads what it says: the cards are only for what sends elsewhere;
 - a message a runner has already taken into a thread's queue isn't taken back by
-  a disconnect or the switch;
+  a disconnect;
 - a release from before API 203 put back on the Mac would treat a thread held for
   `"mcp"` as held for an email, so with the email switch off it would free it.
 

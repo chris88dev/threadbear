@@ -13,14 +13,15 @@ import { PATIENCE_MS } from '../helpers/patience.ts';
 import { OUTSIDE_SEND_REASON, OUTSIDE_TB_REASON } from '../../src/adapters/claude/adapter.ts';
 import { FolderPrivacy } from '../../src/archive-search.ts';
 import { FakeClock } from '../../src/clock.ts';
-import { agentName, connectedHeader, readAgentMessage } from '../../src/connected-agent.ts';
+import { agentName, connectedHeader } from '../../src/connected-agent.ts';
 import { nullLogger } from '../../src/log.ts';
-import { NOT_OFFERED, NOT_ON_CLAUDE, OutsideAgents, OUTSIDE_AGENTS_OFF, PLACE_NOT_OFFERED } from '../../src/outside-agents.ts';
+import { NOT_OFFERED, NOT_ON_CLAUDE, OutsideAgents, OUTSIDE_AGENTS_OFF, PLACE_NOT_OFFERED, readAgentMessage } from '../../src/outside-agents.ts';
 import { Projects } from '../../src/projects.ts';
 import { fromMike } from '../../src/runner/messages.ts';
 import { HELD_AGENT_HEAD, HELD_MAIL_HEAD } from '../../src/runner/mail.ts';
 import { CONNECTED_AGENT_RULES, heldMode, holdOfNote, outsideNote, OUTSIDE_LIFTED, OUTSIDE_LIFTED_BY_SETTING, strictest } from '../../src/runner/outside.ts';
 import { SettingsService } from '../../src/settings.ts';
+import { toMessageDoc } from '../../src/sync.ts';
 
 async function until(check: () => boolean, what: string): Promise<void> {
   const end = Date.now() + PATIENCE_MS;
@@ -50,7 +51,7 @@ function setup(o: { on?: boolean; hold?: boolean; codex?: boolean; privateFolder
   const marked = o.privateFolders ?? [];
   const privacy = new FolderPrivacy({ folders: () => marked.map((f) => path.join(root, f)), mainCheckout: (d) => d });
   h.runner.threadPrivate = (rec) => privacy.thread(rec);
-  const agents = new OutsideAgents({ runner: h.runner, projects, isPrivateFolder: (d) => privacy.folder(d), privateFolders: () => marked });
+  const agents = new OutsideAgents({ runner: h.runner, projects, isPrivateFolder: (d, fresh) => privacy.folder(d, fresh), privateFolders: () => marked });
   const session = (id: string) => h.adapter.sessions.filter((x) => x.opts.threadId === id).at(-1)!;
   const finish = async (id: string) => {
     const s = session(id);
@@ -74,7 +75,8 @@ test("outside agents: a message holds the thread on Auto with the email hold off
   const h = setup();
   const id = await h.thread();
   const full = h.session(id);
-  assert.deepEqual(await h.say(id, 'Ship the release'), { threadId: id, result: { state: 'sent' } });
+  const answer = await h.say(id, 'Ship the release');
+  assert.deepEqual([answer.threadId, answer.result.state], [id, 'sent']);
   await until(() => h.sent(id).some((t) => t.includes('Ship the release')), 'the message sent');
   const t = h.runner.get(id);
   assert.equal(t.outside?.source, 'mcp');
@@ -90,6 +92,9 @@ test("outside agents: a message holds the thread on Auto with the email hold off
   const row = h.events(id).filter((e) => e.type === 'user.message').at(-1) as unknown as { text: string; notOwner?: true; origin?: string };
   assert.equal(row.text, `${HEAD}\n\nShip the release`);
   assert.equal(fromMike(row.text, row as never), false);
+  // Its answer names the turn as the mirrored message does, so a reply is matched to it.
+  assert.ok(answer.result.turn);
+  assert.equal(toMessageDoc(id, row as never)?.turn, answer.result.turn);
   assert.ok(h.notes(id).includes('An agent outside Threadbear started this, so until you next write here its agent works on Auto and asks you before sending anything.'));
   assert.equal(h.runner.threads.get(id)!.rt.turn?.byMike, undefined);
   assert.equal(h.runner.threads.get(id)!.rt.turn?.hadOutside, 'mcp', 'what it passes on is held');
@@ -191,7 +196,7 @@ test("outside agents: a message never answers what waits for the user or steers 
   let answered: string | undefined;
   void s.sink.requestApproval({ toolUseId: 'toolu_1', name: 'Bash', title: 'Bash: rm', input: { command: 'rm x' }, canAlwaysAllow: false, signal: new AbortController().signal, noReview: true }).then((a) => (answered = a.decision));
   await until(() => h.runner.threads.get(id)!.rt.approvals.size === 1, 'a card');
-  assert.deepEqual((await h.say(id, 'Yes, allow it')).result, { state: 'queued' });
+  assert.equal((await h.say(id, 'Yes, allow it')).result.state, 'queued');
   assert.equal(answered, undefined);
   assert.equal(h.runner.threads.get(id)!.rt.approvals.size, 1, 'the card still waits');
   assert.equal(h.sent(id).some((t) => t.includes('allow it')), false, 'not in the turn that runs');
@@ -212,7 +217,7 @@ test("outside agents: a message to a thread held already waits for its turn, and
   await h.say(id, 'Ship it');
   await until(() => h.sent(id).some((t) => t.includes('Ship it')), 'the first');
   h.session(id).init();
-  assert.deepEqual((await h.say(id, 'Faster')).result, { state: 'queued' });
+  assert.equal((await h.say(id, 'Faster')).result.state, 'queued');
   assert.ok(h.runner.threads.get(id)!.rec.queue.some((q) => q.text.includes('Faster')), 'waiting, not steered in');
   assert.ok(!h.sent(id).some((t) => t.includes('Faster')));
   h.session(id).result('completed');
@@ -368,4 +373,215 @@ test('outside agents: a thread one holds back stays on this computer until the u
   await until(() => h.runner.get(id).outside !== undefined, 'held');
   await h.finish(id);
   assert.throws(() => h.runner.checkKeptHere(st.rec), /An agent outside Threadbear wrote in this thread/);
+});
+
+// Codex's review (31 Dec 2026): the switch counted only as a message came in,
+// so one waiting for a turn to end still ran after it was off.
+test('outside agents: one waiting for its turn as the experiment goes off never runs, and the thread says so', async () => {
+  const h = setup();
+  const dropped = (id: string) => h.notes(id).filter((n) => n.startsWith('A message from the connected agent "Claude" was waiting here when agents outside Threadbear were switched off'));
+  const id = await h.thread();
+  h.runner.send(id, 'Look into it');
+  await until(() => h.sent(id).some((t) => t.includes('Look into it')), 'his message');
+  assert.equal((await h.say(id, 'Ship it')).result.state, 'queued');
+  h.flip({ on: false });
+  await h.finish(id);
+  await until(() => dropped(id).length === 1, 'the note');
+  assert.deepEqual(h.runner.threads.get(id)!.rec.queue, []);
+  assert.ok(!h.sent(id).some((t) => t.includes('Ship it')));
+  assert.equal(h.runner.get(id).outside, undefined, 'nothing reached it, so nothing holds it');
+  h.runner.send(id, 'What next?');
+  await until(() => h.sent(id).some((t) => t.includes('What next?')), 'the user carries on');
+  await h.finish(id);
+  assert.ok(!h.sent(id).some((t) => t.includes('Ship it')), 'nor with a later message');
+
+  // Off between its turn starting and its words going to the CLI.
+  h.flip({ on: true });
+  const late = await h.thread();
+  let closed = () => {};
+  h.runner.threads.get(late)!.rt.closing = new Promise<void>((r) => (closed = r));
+  await h.say(late, 'Ship that');
+  assert.ok(h.runner.threads.get(late)!.rt.turn, 'its turn has started');
+  h.flip({ on: false });
+  h.runner.threads.get(late)!.rt.closing = undefined;
+  closed();
+  await until(() => dropped(late).length === 1, 'the note there');
+  assert.ok(!h.sent(late).some((t) => t.includes('Ship that')));
+  await until(() => h.runner.get(late).status === 'idle', 'the turn over');
+
+  // What a thread it already holds back says to another isn't the agent's own message.
+  h.flip({ on: true });
+  const held = await h.thread();
+  const other = await h.thread({ permissionMode: 'auto' });
+  await h.say(held, 'Ask the other');
+  await until(() => h.runner.get(held).outside !== undefined, 'held');
+  h.flip({ on: false });
+  h.runner.send(other, `[Sent by the agent in the thread "Release Walkies" (${held.slice(0, 8)})]\n\nPlease look`, [], { ceiling: 'auto' });
+  await until(() => h.sent(other).some((t) => t.includes('Please look')), 'the held thread still talks');
+  assert.equal(h.runner.get(other).outside?.source, 'mcp', 'and holds the other');
+});
+
+test("outside agents: one kept for a Codex thread's next message isn't passed on once the experiment is off", async () => {
+  const h = setup({ codex: true });
+  const id = h.runner.create({ text: 'Email Peter', accountId: 'codex-main' }).thread.id;
+  const cs = () => h.codex.sessions.filter((x) => x.opts.threadId === id).at(-1)!;
+  cs().init();
+  cs().result('completed');
+  await until(() => h.runner.get(id).status === 'idle', 'idle');
+  await h.say(id, 'Ship it');
+  await until(() => h.runner.threads.get(id)!.rec.heldMail?.length === 1, 'kept');
+  h.runner.threads.get(id)!.rec.heldMail!.push({ text: 'From: Peter', at: new Date().toISOString() });
+  h.flip({ on: false });
+  h.runner.send(id, 'Go on');
+  const sends = () => h.codex.sessions.filter((x) => x.opts.threadId === id).flatMap((x) => x.sent.map((i) => String((i as { text?: string }).text ?? '')));
+  await until(() => sends().some((t) => t.includes('Go on')), 'his message');
+  const got = sends().find((t) => t.includes('Go on'))!;
+  assert.ok(!got.includes('Ship it'), got);
+  assert.ok(got.includes('From: Peter'), 'an email kept beside it still goes');
+  assert.ok(h.notes(id).some((n) => n.startsWith('A message from the connected agent "Claude" was waiting here')));
+
+  // Switched off as his message was on its way.
+  h.flip({ on: true });
+  cs().result('completed');
+  await until(() => h.runner.get(id).status === 'idle', 'idle again');
+  await h.say(id, 'Ship that');
+  await until(() => h.runner.threads.get(id)!.rec.heldMail?.length === 1, 'kept again');
+  let closed = () => {};
+  h.runner.threads.get(id)!.rt.closing = new Promise<void>((r) => (closed = r));
+  h.runner.send(id, 'Carry on');
+  assert.ok(h.runner.threads.get(id)!.rt.turn, 'its turn has started');
+  h.flip({ on: false });
+  h.runner.threads.get(id)!.rt.closing = undefined;
+  closed();
+  await until(() => sends().some((t) => t.includes('Carry on')), 'his second message');
+  assert.ok(!sends().some((t) => t.includes('Ship that')));
+
+  // One kept on a thread that's on Claude since: dropped, so what else starts a turn there isn't held for it.
+  const claude = await h.thread();
+  h.runner.threads.get(claude)!.rec.heldMail = [{ text: `${HEAD}\n\nShip it`, at: new Date().toISOString(), source: 'mcp' }];
+  h.runner.send(claude, 'From a key', [], { notOwner: true });
+  await until(() => h.sent(claude).some((t) => t.includes('From a key')), 'the key');
+  assert.ok(!h.sent(claude).some((t) => t.includes('Ship it')));
+  assert.equal(h.runner.get(claude).outside, undefined);
+});
+
+// Gemini's review: these go with a ceiling of Full, as the hold is their limit, and that
+// read as new work that ends the lower access a thread's own words were written with.
+test("outside agents: a message never ends the limit on a thread's carry-on", async () => {
+  const h = setup();
+  const run = async (send: (id: string) => unknown, words: string) => {
+    const id = await h.thread();
+    const rec = h.runner.threads.get(id)!.rec;
+    rec.carryCeiling = 'ask';
+    await send(id);
+    await until(() => h.sent(id).some((t) => t.includes(words)), 'the message');
+    const s = h.session(id);
+    s.init();
+    s.text('m1', 'On it');
+    s.result('failed', undefined, 'It broke');
+    await until(() => !h.runner.threads.get(id)!.rt.turn, 'over');
+    return rec.carryCeiling;
+  };
+  assert.equal(await run((id) => h.say(id, 'Carry on then'), 'Carry on then'), 'ask');
+  // A thread's key or a plan's go-ahead at Full isn't his writing either, and does end it, as before.
+  assert.equal(await run((id) => h.runner.send(id, 'From a key', [], { notOwner: true, ceiling: 'full' }), 'From a key'), undefined);
+});
+
+test("outside agents: the first message of a thread one starts isn't the user's, and only that thread is filed by an agent", async () => {
+  const h = setup();
+  const filed: string[] = [];
+  const change = h.projects.changeMembership.bind(h.projects);
+  h.projects.changeMembership = (id, c) => (filed.push(c.by), change(id, c));
+  const p = h.projects.create({ title: 'Site', folders: [h.dir('site')], by: 'mike' });
+  const { threadId } = await h.say(undefined, 'Plan it', { place: { projectId: p.id } });
+  const first = h.events(threadId).find((e) => e.type === 'user.message') as unknown as { notOwner?: true };
+  assert.equal(first.notOwner, true);
+  assert.deepEqual(filed, ['agent']);
+  assert.equal(h.runner.threads.get(threadId)!.rec.lastMikeSeq, undefined);
+  // The user's own Carry on from a thread an email holds back is still his.
+  h.runner.create({ text: 'Carry on', accountId: 'claude-main', projectIds: [p.id], outside: 'email' });
+  h.runner.create({ text: 'Carry on', accountId: 'claude-main', projectIds: [p.id], outside: 'mcp' });
+  assert.deepEqual(filed, ['agent', 'mike', 'mike']);
+});
+
+test("outside agents: a message marked for an email, signed by a thread one holds back, holds for the agent", async () => {
+  const h = setup();
+  const held = await h.thread();
+  const other = await h.thread({ permissionMode: 'auto' });
+  await h.say(held, 'Ship it');
+  await until(() => h.runner.get(held).outside !== undefined, 'held');
+  h.runner.send(other, `[Sent by the agent in the thread "Release Walkies" (${held.slice(0, 8)})]\n\nPlease look`, [], { ceiling: 'auto', outside: 'email' });
+  await until(() => h.sent(other).some((t) => t.includes('Please look')), 'the message');
+  assert.equal(h.runner.get(other).outside?.source, 'mcp');
+});
+
+test('outside agents: a title is never cut through a character', () => {
+  const { title } = readAgentMessage({ agent: AGENT, text: 'Hi', title: `${'x'.repeat(99)}\u{1F43B}` });
+  assert.equal(title, 'x'.repeat(99));
+});
+
+// Codex's review: the path was checked as it was given, from answers up to half an hour old,
+// and a link pointed at a private folder since then still passed.
+test('outside agents: a folder that leads to a private one is refused, however it was when last looked at', async () => {
+  const h = setup({ privateFolders: ['secret'] });
+  const link = path.join(h.root, 'link');
+  fs.symlinkSync(h.dir('site'), link);
+  h.dir('secret/repo');
+  await h.thread({ cwd: link });
+  const p = h.projects.create({ title: 'Linked', folders: [link], by: 'mike' });
+  const started = await h.say(undefined, 'Fix it', { place: { folder: link } });
+  assert.equal(h.runner.get(started.threadId).cwd, fs.realpathSync.native(h.dir('site')), 'it runs in the folder that was checked');
+  assert.equal(h.runner.get((await h.say(undefined, 'Fix it', { place: { projectId: p.id } })).threadId).cwd, fs.realpathSync.native(h.dir('site')));
+  fs.unlinkSync(link);
+  fs.symlinkSync(h.dir('secret/repo'), link);
+  const count = h.runner.threads.size;
+  await assert.rejects(h.say(undefined, 'Fix it', { place: { folder: link } }), { message: PLACE_NOT_OFFERED });
+  await assert.rejects(h.say(undefined, 'Fix it', { place: { projectId: p.id } }), { message: PLACE_NOT_OFFERED });
+  h.cfg.defaults.cwd = link;
+  await assert.rejects(h.say(undefined, 'Fix it'), /The folder new threads start in isn't one an agent outside Threadbear can use/);
+  assert.equal(h.runner.threads.size, count);
+});
+
+test('outside agents: a new thread is refused where either path is private, or it would lose the logins its folder is given', async () => {
+  const h = setup({ privateFolders: ['secret'] });
+  // A link that sits in a private folder and leads out of it.
+  h.dir('secret');
+  const out = path.join(h.root, 'secret', 'out');
+  fs.symlinkSync(h.dir('site'), out);
+  const p = h.projects.create({ title: 'Linked', folders: [out], by: 'mike' });
+  const count = h.runner.threads.size;
+  await assert.rejects(h.say(undefined, 'Fix it', { place: { projectId: p.id } }), { message: PLACE_NOT_OFFERED });
+  // Both are looked at, each as it is now and not from an answer kept from before.
+  const link = path.join(h.root, 'link');
+  fs.symlinkSync(h.dir('site'), link);
+  const site = fs.realpathSync.native(h.dir('site'));
+  h.cfg.defaults.cwd = link;
+  const looks: [string, boolean | undefined][] = [];
+  const placed = (secret?: string) => new OutsideAgents({ runner: h.runner, projects: h.projects, isPrivateFolder: (d, fresh) => (looks.push([d, fresh]), d === secret), privateFolders: () => [] }).take(undefined, { agent: AGENT, text: 'Fix it' });
+  for (const secret of [link, site]) await assert.rejects(placed(secret), /isn't one an agent outside Threadbear can use/, secret);
+  assert.equal(h.runner.threads.size, count);
+  looks.length = 0;
+  await placed();
+  assert.deepEqual(looks.slice(0, 2), [[link, true], [site, true]]);
+  // Pools go by a folder's path. One the link has and the folder doesn't would be lost; the other way it's the right one.
+  for (const keepThreads of [true, false]) {
+    const work = (folder: string) => (h.cfg.pools = [{ id: 'main', title: 'Main', accountIds: ['claude-main'] }, { id: 'work', title: 'Work', accountIds: ['claude-3'], folders: [folder], keepThreads }]);
+    work(link);
+    await assert.rejects(placed(), /isn't one an agent outside Threadbear can use/);
+    work(site);
+    assert.equal(h.runner.get((await placed()).threadId).accountId, 'claude-3');
+  }
+  assert.equal(h.runner.threads.size, count + 3);
+});
+
+test('outside agents: a thread whose folder leads to a private one since takes no more messages', async () => {
+  const h = setup({ privateFolders: ['secret'] });
+  const link = path.join(h.root, 'link');
+  fs.symlinkSync(h.dir('site'), link);
+  const id = await h.thread({ cwd: link });
+  await h.say(id, 'Hello');
+  await until(() => h.sent(id).some((t) => t.includes('Hello')), 'the first');
+  fs.unlinkSync(link);
+  fs.symlinkSync(h.dir('secret'), link);
+  await assert.rejects(h.say(id, 'And now?'), { message: NOT_OFFERED });
 });

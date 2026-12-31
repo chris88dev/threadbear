@@ -3178,9 +3178,9 @@ export class Runner {
     // Signed by a thread outside content holds back (send_message's line,
     // a button's, a relayed one's): it holds this one back too, whichever
     // way it came (runner/outside.ts).
-    const signer = !opts.outside ? senderPrefix(text) : undefined;
-    const signerMark = signer ? this.markOfId8(signer) : undefined;
-    if (signerMark) opts = { ...opts, outside: signerMark };
+    const signer = senderPrefix(text);
+    const outside = strictest(opts.outside, signer ? this.markOfId8(signer) : undefined);
+    if (outside !== opts.outside) opts = { ...opts, outside };
     // Written with less access than it has now: Mike's to read, not its
     // agent's (runner/ceiling.ts). Checked again as it leaves the queue.
     if (!this.underCeiling(st, opts.ceiling)) {
@@ -3703,6 +3703,7 @@ export class Runner {
     rt.queueRetry = undefined;
     rt.queueFailed = undefined;
     rt.queueNoticed = undefined;
+    this.dropKeptSwitchedOff(st);
     // Mike's own message lifts outside content's hold as it reaches the
     // agent; outside content with nobody watching starts the turn held back
     // (runner/outside.ts).
@@ -3742,7 +3743,8 @@ export class Runner {
     // New work from Mike or a sender with Full: what follows is his call,
     // whatever the session holds from before (Gemini's fourth review), once
     // it has reached the agent (not a command the runner answers itself).
-    if (!isCarryOn(msg) && (msg.ceiling === undefined || ceilingMode(msg.ceiling) === 'full')) rt.turn.freshWork = true;
+    // Not outside content, whose Full only says the hold is its limit.
+    if (!isCarryOn(msg) && !msg.outside && (msg.ceiling === undefined || ceilingMode(msg.ceiling) === 'full')) rt.turn.freshWork = true;
     this.noteTurnCeiling(st, msg.ceiling);
     this.markOlderInputs(st, msg);
     rt.activeAt = this.clock.now();
@@ -7455,6 +7457,10 @@ export class Runner {
     try {
       if (!this.underCeiling(st, next.ceiling)) {
         this.withholdMessage(st, next);
+        return this.kickQueue(st);
+      }
+      if (this.agentSwitchedOff(next)) {
+        this.dropSwitchedOff(st, next);
         return this.kickQueue(st);
       }
       if (this.outsideOnCodex(st, next)) {

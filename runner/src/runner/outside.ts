@@ -16,7 +16,8 @@ import type { QueuedSend, ThreadRecord } from '../store.ts';
 import { HELD_MAIL_MAX } from './mail.ts';
 import { lowerMode, raises } from '../access.ts';
 import { outsideHoldOn } from '../settings.ts';
-import { MCP_SOURCE } from '../connected-agent.ts';
+import { experimentOn } from '../experiments.ts';
+import { connectedAgentName, fromConnectedAgent, MCP_SOURCE } from '../connected-agent.ts';
 
 // The most a marked thread's agent has. On Codex anything below Full runs
 // read-only (codex/adapter.ts, turnPolicy).
@@ -35,6 +36,11 @@ const ALWAYS_HELD: ReadonlySet<string> = new Set([MCP_SOURCE]);
 
 export function heldWhatever(source: string | undefined): boolean {
   return source !== undefined && ALWAYS_HELD.has(source);
+}
+
+// Whether agents outside Threadbear are let in here (experiments/outsideAgents.md).
+export function outsideAgentsOn(home: string): boolean {
+  return experimentOn(home, 'outsideAgents');
 }
 
 // Of what several messages (or a mark and a message) carry, the one that
@@ -138,6 +144,33 @@ export const outsidePart = {
     this.markDirty(st);
   },
 
+  // An agent over MCP's own message, still waiting here as the user switched
+  // those off: refused as a new one is (outside-agents.ts, take), as it
+  // leaves the queue and at the last look before it goes. What a thread one
+  // already holds back says to another isn't one, and goes on held.
+  agentSwitchedOff(this: Runner, msg: Pick<QueuedSend, 'text' | 'outside'>): boolean {
+    return fromConnectedAgent(msg) && !outsideAgentsOn(this.cfg.home);
+  },
+
+  dropSwitchedOff(this: Runner, st: ThreadState, msg: Pick<QueuedSend, 'text' | 'seq'> & { turnId?: string }): void {
+    if (msg.turnId) this.netWait(st, { kind: 'withheld', turnId: msg.turnId });
+    if (msg.seq !== undefined) st.rec.withheldSeqs = [...new Set([...(st.rec.withheldSeqs ?? []), msg.seq])];
+    this.withhold(st, 'agents outside Threadbear were switched off', `A message from the connected agent "${connectedAgentName(msg.text) ?? 'An agent'}" was waiting here when agents outside Threadbear were switched off, so this thread's agent didn't get it.`);
+  },
+
+  // The same for ones kept for its next message (holdForOwner).
+  dropKeptSwitchedOff(this: Runner, st: ThreadState): void {
+    const { rec, rt } = st;
+    const off = (m: { text: string; source?: string }) => this.agentSwitchedOff({ text: m.text, outside: m.source });
+    if (rt.turn?.mail) rt.turn.mail = rt.turn.mail.filter((m) => !off(m));
+    const gone = rec.heldMail?.filter(off);
+    if (!gone?.length) return;
+    const left = rec.heldMail!.filter((m) => !gone.includes(m));
+    if (left.length) rec.heldMail = left;
+    else delete rec.heldMail;
+    for (const m of gone) this.dropSwitchedOff(st, m);
+  },
+
   // Whether what waited-on threads said came from one reading outside
   // content: as it finished (kept with the wait) or now.
   waitsOutside(this: Runner, waits: readonly { threadId: string; done?: { outside?: string } }[]): string | undefined {
@@ -157,10 +190,13 @@ export const outsidePart = {
   // As heldAtDispatch (runner/ceiling.ts), the last look before a message
   // goes: a thread moved to Codex since sendTo looked (a pool's failover
   // in beforeTurn, the account menu while it waited) doesn't start outside
-  // content with nobody watching (Gemini's and Codex's reviews).
+  // content with nobody watching (Gemini's and Codex's reviews). Nor does an
+  // agent's over MCP go once those are switched off (agentSwitchedOff).
   outsideAtDispatch(this: Runner, st: ThreadState, msg: QueuedSend): boolean {
+    this.dropKeptSwitchedOff(st);
     const turn = st.rt.turn;
-    if (!turn || !this.outsideOnCodex(st, msg)) return false;
+    const off = this.agentSwitchedOff(msg);
+    if (!turn || (!off && !this.outsideOnCodex(st, msg))) return false;
     const seqs = [...(turn.inputs?.values() ?? [])];
     if (seqs.length) st.rec.withheldSeqs = [...new Set([...(st.rec.withheldSeqs ?? []), ...seqs])];
     // Emails it carried to a session that's gone (onExited tells a fresh
@@ -171,7 +207,8 @@ export const outsidePart = {
       turn.mail = turn.mailCarrier = undefined;
     }
     // Its row has the reply it's about, so the note doesn't.
-    this.holdForOwner(st, { ...msg, reply: undefined });
+    if (off) this.dropSwitchedOff(st, msg);
+    else this.holdForOwner(st, { ...msg, reply: undefined });
     turn.local = true;
     turn.messages = [];
     turn.precompact = undefined;

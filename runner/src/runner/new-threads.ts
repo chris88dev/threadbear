@@ -7,7 +7,7 @@ import type { RunnerPart } from './part.ts';
 import { SAMPLE_THREADS } from '../samples.ts';
 import type { Account, EffortLevel, ImageRef, MessageOrigin, PermissionMode, Provider, ThreadStartedBy, ThreadSummary } from '../protocol.ts';
 import { CARRY_ON_GONE, CARRY_ON_MOVING, ErrorCode, LIMITS, PERSISTENT_EFFORT, RpcError } from '../protocol.ts';
-import { withoutConnectedHeader } from '../connected-agent.ts';
+import { fromConnectedAgent, withoutConnectedHeader } from '../connected-agent.ts';
 import { strictest } from './outside.ts';
 import type { CloudStart, ThreadRecord } from '../store.ts';
 import { expandHome, peekRunnerJson } from '../config.ts';
@@ -251,7 +251,10 @@ export const newThreadsPart = {
       this.holdTurns(st.rec.id, 'cloud');
     }
     if (spare) this.cli(st, { kind: 'claim', spare });
-    if (projectIds.length) this.projects!.changeMembership(st.rec.id, { add: projectIds, by: params.outside ? 'agent' : 'mike' });
+    // An agent outside Threadbear started it (outside-agents.ts), rather than
+    // the user carrying on from a thread one holds back.
+    const byAgent = fromConnectedAgent({ text: params.text ?? '', outside: params.outside });
+    if (projectIds.length) this.projects!.changeMembership(st.rec.id, { add: projectIds, by: byAgent ? 'agent' : 'mike' });
     const by = params.startedBy;
     // Started (or its schedule made or changed) by a thread outside content
     // holds back: it starts held back too (runner/outside.ts).
@@ -264,7 +267,7 @@ export const newThreadsPart = {
       // Another Mac's thread's words, whatever line they start with (a
       // "Started by thread" brief isn't sentByAgent): not Mike's writing.
       // Only where its runner said a thread asked (sync.ts, create).
-      ...(params.fromThread && params.startedBy ? { notOwner: true as const } : {}),
+      ...((params.fromThread && params.startedBy) || byAgent ? { notOwner: true as const } : {}),
       ...(outside ? { outside } : {}),
       ...(params.fromMac ? asSent(params.fromMac) : {}),
       ...(params.videos?.length ? { videos: params.videos } : {}),

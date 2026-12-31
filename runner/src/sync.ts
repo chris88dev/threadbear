@@ -1318,7 +1318,7 @@ export type SyncDeps = {
   threadSearch?: { here: () => ThreadSearchHere; byUser: () => boolean };
   // Agents outside Threadbear (outside-agents.ts): whether they're let in,
   // the folder a thread is offered to them with, and what moves when any
-  // thread's offer may have.
+  // thread's offer may have ('off' while they aren't let in).
   outsideAgents?: { on(): boolean; offered(threadId: string): { folder: string } | undefined; key(): string };
   // The Tasks badge's count and tone, or nothing pressing (task-badge.ts).
   taskBadge?: () => { count: number; tone: 'amber' | 'red' } | undefined;
@@ -2165,13 +2165,17 @@ function scrubbedReply(r: MailReply, scrub: (text: string) => string): MailReply
   return { ...r, from: scrub(r.from), ...(r.subject ? { subject: scrub(r.subject) } : {}), ...(r.text ? { text: scrub(r.text) } : {}), ...(r.url ? { url: scrub(r.url) } : {}) };
 }
 
+// The start of a turn's id, which tells a thread's turns apart, in a row sent
+// for every message.
+export function turnRef(turnId: string): string {
+  return turnId.slice(0, 8);
+}
+
 // Only events meant for the other apps become message rows.
 // Scrubbed before it's cut, the one place a value could be split in two and
 // each half missed; everything is scrubbed again on the way up (this.post).
 export function toMessageDoc(threadId: string, e: PersistedEvent, scrub: (text: string) => string = (t) => t): MessageDoc | undefined {
-  // The start of the id tells a thread's turns apart, in a row sent for every
-  // message.
-  const turn = e.turnId ? { turn: e.turnId.slice(0, 8) } : {};
+  const turn = e.turnId ? { turn: turnRef(e.turnId) } : {};
   if (e.type === 'tool.call') return { threadId, seq: e.seq, role: 'tool', text: toolLine(e, scrub), toolKind: e.kind, ...turn, at: e.ts };
   // A missing login is safe to explain on the phone. Never mirror a raw CLI
   // error, even if the provider uses the same words.
@@ -4843,6 +4847,8 @@ export class ConvexSync {
 
   // What agents outside Threadbear are offered has moved (the experiment, a
   // private folder, a project's folders): every open thread's row says so.
+  // While they're off (or not looked at yet, before the first heartbeat's
+  // answer) no row asks (mark), as each would read the switch again.
   private offers?: string;
 
   private markOffered(): void {
@@ -4901,7 +4907,7 @@ export class ConvexSync {
     if (doc.wakeWhen && this.deps.runner.threadIsPrivate?.(t.id)) delete doc.wakeWhen;
     const newsAt = this.deps.cloudMachineId ? this.deps.runner.newsAt?.(t.id) : undefined;
     if (newsAt) doc.newsAt = newsAt;
-    const offered = t.archivedAt ? undefined : this.deps.outsideAgents?.offered(t.id);
+    const offered = t.archivedAt || (this.offers ?? 'off') === 'off' ? undefined : this.deps.outsideAgents?.offered(t.id);
     if (offered) doc.offered = { folder: this.scrubber.safeText(offered.folder) };
     if (doc.doneTasks) this.withDoneTasks.add(t.id);
     else this.withDoneTasks.delete(t.id);

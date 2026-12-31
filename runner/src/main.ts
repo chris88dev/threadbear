@@ -1394,7 +1394,7 @@ async function main(): Promise<void> {
     runner,
     projects,
     // As archive search has them, links and worktrees followed.
-    isPrivateFolder: (dir) => privacy.folder(dir),
+    isPrivateFolder: (dir, fresh) => privacy.folder(dir, fresh),
     privateFolders: () => privateFolderList(),
     elsewhere: (id) => (peers.owns(id) ? store.load(id) : undefined),
   });

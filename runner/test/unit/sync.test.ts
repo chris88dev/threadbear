@@ -949,7 +949,7 @@ type Fake = { h: ReturnType<typeof makeHarness>; sync: ConvexSync; calls: Call[]
 // What the fake deployment's photos were fetched from, across setupFull calls in a test.
 const downloads: string[] = [];
 
-function setupFull(opts: { cloudMachineId?: string; threadIsPrivate?: (threadId: string) => boolean; elsewhereThread?: (threadId: string) => ThreadSummary | undefined; arrivingSoon?: (threadId: string) => boolean; heads?: { threadId: string; lastSeq: number }[]; taken?: Set<string>; failApply?: boolean | 'async'; log?: Logger; apiVersion?: number; hold?: (fn: string, args: Record<string, unknown>) => Promise<void> | undefined; holdDownload?: (url: string) => Promise<void> | undefined; answer?: (fn: string, args: Record<string, unknown>) => unknown; loginsShare?: (logins: { email: unknown; box: unknown }[], sentAt: number) => Promise<unknown>; outside?: { on: boolean; offers: Record<string, string>; took: unknown[] } } = {}, h = makeHarness()): Fake {
+function setupFull(opts: { cloudMachineId?: string; threadIsPrivate?: (threadId: string) => boolean; elsewhereThread?: (threadId: string) => ThreadSummary | undefined; arrivingSoon?: (threadId: string) => boolean; heads?: { threadId: string; lastSeq: number }[]; taken?: Set<string>; failApply?: boolean | 'async'; log?: Logger; apiVersion?: number; hold?: (fn: string, args: Record<string, unknown>) => Promise<void> | undefined; holdDownload?: (url: string) => Promise<void> | undefined; answer?: (fn: string, args: Record<string, unknown>) => unknown; loginsShare?: (logins: { email: unknown; box: unknown }[], sentAt: number) => Promise<unknown>; outside?: { on: boolean; offers: Record<string, string>; took: unknown[]; asked?: number } } = {}, h = makeHarness()): Fake {
   const calls: Call[] = [];
   // In the order they finish, with hold() keeping some back.
   const landed: Call[] = [];
@@ -987,7 +987,7 @@ function setupFull(opts: { cloudMachineId?: string; threadIsPrivate?: (threadId:
     config: { enabled: true, url: 'https://x.convex.cloud', name: 'TestMac', runnerId: 'r1' },
     key: 'k',
     cloudMachineId: opts.cloudMachineId,
-    ...(opts.outside ? { outsideAgents: { on: () => opts.outside!.on, offered: (id: string) => (opts.outside!.on && opts.outside!.offers[id] ? { folder: opts.outside!.offers[id] } : undefined), key: () => JSON.stringify(opts.outside) } } : {}),
+    ...(opts.outside ? { outsideAgents: { on: () => opts.outside!.on, offered: (id: string) => ((opts.outside!.asked = (opts.outside!.asked ?? 0) + 1), opts.outside!.on && opts.outside!.offers[id] ? { folder: opts.outside!.offers[id] } : undefined), key: () => (opts.outside!.on ? JSON.stringify(opts.outside!.offers) : 'off') } } : {}),
     home: h.cfg.home,
     download: async (url) => {
       downloads.push(url);
@@ -1857,7 +1857,7 @@ test('a create command for a thread outside content holds back starts the new th
 // Agents outside Threadbear, over MCP (outside-agents.ts): what the backend
 // hears of it, which only shows them what's on offer here.
 test('the backend hears whether outside agents are on here and which threads they may see, again as either changes, and an older one neither', async () => {
-  const outside = { on: true, offers: {} as Record<string, string>, took: [] as unknown[] };
+  const outside: { on: boolean; offers: Record<string, string>; took: unknown[]; asked?: number } = { on: true, offers: {}, took: [] };
   for (const apiVersion of [BACKEND_API_VERSION, 202]) {
     Object.assign(outside, { on: true, offers: {} });
     const { h, sync, calls } = setupFull({ apiVersion, outside });
@@ -1888,6 +1888,12 @@ test('the backend hears whether outside agents are on here and which threads the
     await changed({ on: false });
     assert.equal(beats().at(-1), newer ? 'off' : undefined);
     assert.equal(row(hidden).offered, undefined);
+    // Off, no thread's row asks: each would read runner.json again (Codex's review).
+    outside.asked = 0;
+    h.runner.update({ threadId: open, title: 'renamed' });
+    await settle();
+    assert.equal(row(open).title, 'renamed');
+    assert.equal(outside.asked, 0);
     await sync.stop();
   }
 });
