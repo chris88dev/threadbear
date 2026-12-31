@@ -4,7 +4,7 @@ name: Agents outside Threadbear
 title: Agents outside Threadbear: one you connect over MCP (the Claude app on your phone, say) can list threads, read them, write in them and start new ones, held back as an email is
 added: 2026-12-31
 on: false
-reminder: 00000000
+reminder: 5bc459de
 ---
 
 ## What it does
