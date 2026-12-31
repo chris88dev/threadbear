@@ -585,3 +585,86 @@ test('outside agents: a thread whose folder leads to a private one since takes n
   fs.symlinkSync(h.dir('secret'), link);
   await assert.rejects(h.say(id, 'And now?'), { message: NOT_OFFERED });
 });
+
+// The ways a hold is passed on that were only tried for an email, with the
+// email switch off here as everywhere in this file. The lab review's is in
+// lab-review.test.ts, a council's in council.test.ts, another computer's
+// report in far-reports.test.ts.
+const endsTurn = (s: { out(m: unknown): void }, input: Record<string, unknown>) =>
+  s.out({ kind: 'event', event: { type: 'tool.call', itemId: `e${Math.random()}`, name: 'mcp__threadbear__end_turn', kind: 'mcp', title: 'end_turn', input } });
+
+test('outside agents: a follow-up started from the card of a thread one holds back starts held, on Auto', async () => {
+  const h = setup();
+  const id = await h.thread();
+  await h.say(id, 'Look at the release');
+  await until(() => h.sent(id).some((t) => t.includes('Look at the release')), 'the message sent');
+  const s = h.session(id);
+  s.init();
+  endsTurn(s, { needs: 'nothing', next: ['Post the release notes'] });
+  s.result('completed');
+  await until(() => h.runner.get(id).status === 'idle', 'idle');
+  const { thread } = await h.runner.startFollowUp({ threadId: id, index: 0, text: 'Post the release notes' });
+  const rec = h.runner.mustGet(thread.id).rec;
+  assert.deepEqual([rec.outside?.source, rec.permissionMode, rec.scheduleStartCeiling], ['mcp', 'auto', 'auto']);
+});
+
+test('outside agents: a button made while one held the thread holds what a press reaches, after the user has written there', async () => {
+  const h = setup();
+  const id = await h.thread();
+  const full = await h.thread({ text: 'Release' });
+  const other = await h.thread({ text: 'Meetup', permissionMode: 'auto' });
+  await h.say(id, 'Offer to post it');
+  await until(() => h.sent(id).some((t) => t.includes('Offer to post it')), 'the message sent');
+  assert.throws(() => h.runner.createButton(id, { title: 'Ship it', send: { threadId: full, text: 'Ship it' } }), /"Release" has Full access and this thread has Auto/, 'held, it reaches no thread on Full');
+  const { button } = h.runner.createButton(id, { title: 'Post it', send: { threadId: other, text: 'Post the meetup message' } });
+  assert.equal(button.outside, 'mcp');
+  await h.finish(id);
+  h.runner.send(id, 'Go on');
+  await until(() => h.runner.get(id).outside === undefined, 'the hold lifted');
+  h.runner.pressButton(id, button.id);
+  await until(() => h.sent(other).some((t) => t.includes('Post the meetup message')), 'the press');
+  assert.equal(h.runner.get(other).outside?.source, 'mcp');
+  assert.equal(h.runner.authorityNow(other).mode, 'auto');
+});
+
+test('outside agents: a thread waiting on one that is held is held itself as it wakes', async () => {
+  const h = setup();
+  const waiter = h.runner.create({ text: 'Port the app', accountId: 'claude-main', permissionMode: 'full' }).thread.id;
+  const on = h.runner.create({ text: 'Build the pane', accountId: 'claude-main', permissionMode: 'full', startedBy: { kind: 'thread', label: 'Agent', threadId: waiter } }).thread.id;
+  await h.finish(on);
+  await h.say(on, 'Check the pane');
+  await until(() => h.sent(on).some((t) => t.includes('Check the pane')), 'the message sent');
+  const s = h.session(waiter);
+  s.init();
+  endsTurn(s, { needs: 'nothing', waitFor: [on] });
+  s.result('completed');
+  await until(() => Boolean(h.runner.get(waiter).snoozedUntil), 'hibernating');
+  assert.equal(h.runner.get(waiter).outside, undefined, 'waiting on it alone passes nothing on');
+  const before = h.sent(waiter).length;
+  const worker = h.session(on);
+  worker.init();
+  endsTurn(worker, { needs: 'nothing' });
+  worker.text('done', 'Checked.');
+  worker.result('completed');
+  await until(() => h.sent(waiter).length > before, 'the wake');
+  assert.equal(h.runner.get(waiter).outside?.source, 'mcp');
+  assert.equal(h.runner.authorityNow(waiter).mode, 'auto');
+});
+
+test('outside agents: a runner taking over a thread one holds back keeps it held, and frees one held for an email', async () => {
+  const h = setup();
+  const [agents, email] = [await h.thread(), await h.thread()];
+  await h.say(agents, 'Ship it');
+  await until(() => h.sent(agents).some((t) => t.includes('Ship it')), 'the message sent');
+  await h.finish(agents);
+  // As the old runner leaves them: on disk, and not here yet.
+  h.runner.mustGet(email).rec.outside = { source: 'email', since: new Date(h.clock.now()).toISOString() };
+  for (const id of [agents, email]) {
+    h.runner.store.save(h.runner.mustGet(id).rec);
+    h.runner.threads.delete(id);
+    h.runner.adopt(id);
+  }
+  assert.equal(h.runner.get(agents).outside?.source, 'mcp');
+  assert.equal(h.runner.authorityNow(agents).mode, 'auto');
+  assert.equal(h.runner.get(email).outside, undefined, 'the email switch is off here');
+});
