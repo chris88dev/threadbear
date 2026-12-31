@@ -139,37 +139,48 @@ export const outsidePart = {
     if (msg.seq !== undefined) rec.withheldSeqs = [...new Set([...(rec.withheldSeqs ?? []), msg.seq])];
     if (msg.outside) {
       const held = (rec.heldMail ??= []);
-      held.push({ text: msg.text, at: this.isoNow(), ...(msg.outside !== 'email' ? { source: msg.outside } : {}), ...(rec.keepWait?.id === msg.turnId ? { wake: msg.turnId } : {}) });
+      held.push({ text: msg.text, at: this.isoNow(), ...(heldWhatever(msg.outside) ? { source: msg.outside } : {}), ...(rec.keepWait?.id === msg.turnId ? { wake: msg.turnId } : {}) });
       if (held.length > HELD_MAIL_MAX) held.splice(0, held.length - HELD_MAIL_MAX);
     }
     this.markDirty(st);
   },
 
-  // An agent over MCP's own message, still waiting here as the user switched
-  // those off: refused as a new one is (outside-agents.ts, take), as it
-  // leaves the queue and at the last look before it goes. What a thread one
-  // already holds back says to another isn't one, and goes on held.
-  agentSwitchedOff(this: Runner, msg: Pick<QueuedSend, 'text' | 'outside'>): boolean {
-    return fromConnectedAgent(msg) && !outsideAgentsOn(this.cfg.home);
+  // Why an agent over MCP's own message, taken in and still waiting, may not
+  // go into its thread now: the user switched those off, or the thread isn't
+  // one they reach any more (its folder made private, say). Asked wherever
+  // one waits, each time it may go on: as it leaves the queue, as a turn
+  // starts, at the last look before its words go, after a compaction, and
+  // before one a Sprite never got is said again. What a thread one already
+  // holds back says to another isn't one, and goes on held.
+  agentShut(this: Runner, st: ThreadState, msg: { text: string; outside?: string }): 'off' | 'closed' | undefined {
+    if (!fromConnectedAgent(msg)) return undefined;
+    if (!outsideAgentsOn(this.cfg.home)) return 'off';
+    return this.agentsReach?.(st.rec) ? undefined : 'closed';
   },
 
-  dropSwitchedOff(this: Runner, st: ThreadState, msg: Pick<QueuedSend, 'text' | 'seq'> & { turnId?: string }): void {
+  dropShut(this: Runner, st: ThreadState, msg: { text: string; seq?: number; turnId?: string }, why: 'off' | 'closed'): void {
     if (msg.turnId) this.netWait(st, { kind: 'withheld', turnId: msg.turnId });
     if (msg.seq !== undefined) st.rec.withheldSeqs = [...new Set([...(st.rec.withheldSeqs ?? []), msg.seq])];
-    this.withhold(st, 'agents outside Threadbear were switched off', `A message from the connected agent "${connectedAgentName(msg.text) ?? 'An agent'}" was waiting here when agents outside Threadbear were switched off, so this thread's agent didn't get it.`, undefined, true);
+    const waited = `A message from the connected agent "${connectedAgentName(msg.text) ?? 'An agent'}" was waiting here`;
+    if (why === 'off') this.withhold(st, 'agents outside Threadbear were switched off', `${waited} when agents outside Threadbear were switched off, so this thread's agent didn't get it.`, undefined, true);
+    else this.withhold(st, "agents outside Threadbear can't reach the thread any more", `${waited}, and agents outside Threadbear can't reach this thread any more (it's in a private folder or a project that has one, or archived), so this thread's agent didn't get it.`, undefined, true);
   },
 
   // The same for ones kept for its next message (holdForOwner).
-  dropKeptSwitchedOff(this: Runner, st: ThreadState): void {
+  dropKeptShut(this: Runner, st: ThreadState): void {
     const { rec, rt } = st;
-    const off = (m: { text: string; source?: string }) => this.agentSwitchedOff({ text: m.text, outside: m.source });
-    if (rt.turn?.mail) rt.turn.mail = rt.turn.mail.filter((m) => !off(m));
-    const gone = rec.heldMail?.filter(off);
-    if (!gone?.length) return;
-    const left = rec.heldMail!.filter((m) => !gone.includes(m));
-    if (left.length) rec.heldMail = left;
+    const kept = [...(rt.turn?.mail ?? []), ...(rec.heldMail ?? [])];
+    const shut = new Map(kept.flatMap((m) => {
+      const why = this.agentShut(st, { text: m.text, outside: m.source });
+      return why ? [[m, why] as const] : [];
+    }));
+    if (!shut.size) return;
+    if (rt.turn?.mail) rt.turn.mail = rt.turn.mail.filter((m) => !shut.has(m));
+    const gone = rec.heldMail?.filter((m) => shut.has(m)) ?? [];
+    const left = rec.heldMail?.filter((m) => !shut.has(m));
+    if (left?.length) rec.heldMail = left;
     else delete rec.heldMail;
-    for (const m of gone) this.dropSwitchedOff(st, m);
+    for (const m of gone) this.dropShut(st, m, shut.get(m)!);
   },
 
   // Whether what waited-on threads said came from one reading outside
@@ -192,12 +203,12 @@ export const outsidePart = {
   // goes: a thread moved to Codex since sendTo looked (a pool's failover
   // in beforeTurn, the account menu while it waited) doesn't start outside
   // content with nobody watching (Gemini's and Codex's reviews). Nor does an
-  // agent's over MCP go once those are switched off (agentSwitchedOff).
+  // agent's over MCP that may not go into this thread any more (agentShut).
   outsideAtDispatch(this: Runner, st: ThreadState, msg: QueuedSend): boolean {
-    this.dropKeptSwitchedOff(st);
+    this.dropKeptShut(st);
     const turn = st.rt.turn;
-    const off = this.agentSwitchedOff(msg);
-    if (!turn || (!off && !this.outsideOnCodex(st, msg))) return false;
+    const shut = this.agentShut(st, msg);
+    if (!turn || (!shut && !this.outsideOnCodex(st, msg))) return false;
     const seqs = [...(turn.inputs?.values() ?? [])];
     if (seqs.length) st.rec.withheldSeqs = [...new Set([...(st.rec.withheldSeqs ?? []), ...seqs])];
     // Emails it carried to a session that's gone (onExited tells a fresh
@@ -208,7 +219,7 @@ export const outsidePart = {
       turn.mail = turn.mailCarrier = undefined;
     }
     // Its row has the reply it's about, so the note doesn't.
-    if (off) this.dropSwitchedOff(st, msg);
+    if (shut) this.dropShut(st, msg, shut);
     else this.holdForOwner(st, { ...msg, reply: undefined });
     turn.local = true;
     turn.messages = [];

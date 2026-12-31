@@ -204,7 +204,7 @@ import { nestedPart, senderPrefix, type NestedPart } from './runner/nested.ts';
 import { FAR_REPORT } from './far-reports.ts';
 import { ceilingPart, type CeilingPart } from './runner/ceiling.ts';
 import { HELD_MAIL_MAX, mailPart, splitNotice, type MailPart } from './runner/mail.ts';
-import { CONNECTED_AGENT_RULES, heldMode, modeNewsLine, OUTSIDE_LIFTED_BY_MODE, outsidePart, saysWhatHolds, strictest, type OutsidePart } from './runner/outside.ts';
+import { CONNECTED_AGENT_RULES, heldMode, heldWhatever, modeNewsLine, OUTSIDE_LIFTED_BY_MODE, outsidePart, saysWhatHolds, strictest, type OutsidePart } from './runner/outside.ts';
 import { coldCompactPart, compactionResult, type ColdCompactPart, type Precompact } from './runner/cold-compact.ts';
 import { COPIED_REFUSAL, neutraliseCopied, realCopy } from './real-copy.ts';
 import type { YearTokenAnswer, YearTokenParams } from './year-token-maker.ts';
@@ -3703,15 +3703,18 @@ export class Runner {
     rt.queueRetry = undefined;
     rt.queueFailed = undefined;
     rt.queueNoticed = undefined;
-    this.dropKeptSwitchedOff(st);
+    this.dropKeptShut(st);
     // Mike's own message lifts outside content's hold as it reaches the
     // agent; outside content with nobody watching starts the turn held back
     // (runner/outside.ts).
     if (msg.byOwner) this.liftOutside(st);
-    if (msg.outside) this.markOutside(st, msg.outside, msg.turnId);
     // Emails kept for its next message go with this one (deliver): one that
-    // isn't Mike's starts held back as they reach the agent.
-    else if (!msg.byOwner && rec.heldMail?.length && rec.provider === 'claude' && !msg.text.trimStart().startsWith('/')) this.markOutside(st, strictest(...rec.heldMail.map((m) => m.source ?? 'email')) ?? 'email', msg.turnId);
+    // isn't Mike's starts held back as they reach the agent, for whichever of
+    // them holds hardest.
+    const slash = msg.text.trimStart().startsWith('/');
+    const along = msg.byOwner || rec.provider !== 'claude' || (slash && this.commandPlan(st, msg.text)) ? [] : (rec.heldMail ?? []).map((m) => m.source ?? 'email').filter((s) => !slash || heldWhatever(s));
+    const from = strictest(msg.outside, ...along);
+    if (from) this.markOutside(st, from, msg.turnId);
     // A retry's turn is as old as its turn.started, which is what the
     // transcript counts from.
     const startedAt = (existingStarted && Date.parse(existingStarted.ts)) || this.clock.now();
@@ -3721,7 +3724,7 @@ export class Runner {
     if (rec.keepWait) rt.turn.replyWake = rec.keepWait.id;
     if (msg.persistentOnce) rt.turn.persistentOnce = true;
     if (msg.byOwner) rt.turn.byOwner = true;
-    if (msg.outside) rt.turn.outside = msg.outside;
+    if (msg.outside) rt.turn.outside = from;
     // Holds switched off: nothing this turn passes on is held, but for an
     // agent's over MCP (runner/outside.ts).
     const had = strictest(msg.outside, rec.outside?.source);
@@ -3743,8 +3746,8 @@ export class Runner {
     // New work from Mike or a sender with Full: what follows is his call,
     // whatever the session holds from before (Gemini's fourth review), once
     // it has reached the agent (not a command the runner answers itself).
-    // Not outside content, whose Full only says the hold is its limit.
-    if (!isCarryOn(msg) && !msg.outside && (msg.ceiling === undefined || ceilingMode(msg.ceiling) === 'full')) rt.turn.freshWork = true;
+    // Not an agent's over MCP, whose Full only says the hold is its limit.
+    if (!isCarryOn(msg) && !heldWhatever(from) && (msg.ceiling === undefined || ceilingMode(msg.ceiling) === 'full')) rt.turn.freshWork = true;
     this.noteTurnCeiling(st, msg.ceiling);
     this.markOlderInputs(st, msg);
     rt.activeAt = this.clock.now();
@@ -7459,8 +7462,9 @@ export class Runner {
         this.withholdMessage(st, next);
         return this.kickQueue(st);
       }
-      if (this.agentSwitchedOff(next)) {
-        this.dropSwitchedOff(st, next);
+      const shut = this.agentShut(st, next);
+      if (shut) {
+        this.dropShut(st, next, shut);
         return this.kickQueue(st);
       }
       if (this.outsideOnCodex(st, next)) {
@@ -7509,8 +7513,12 @@ export class Runner {
   // Has it look soon, for the emails of mailToSortAgain.
   ringMail?: () => void;
   // Whether a thread's folder is marked private, or was (set by main.ts from
-  // FolderPrivacy, which knows worktrees, links and moves).
-  threadPrivate?: (rec: ThreadRecord) => boolean;
+  // FolderPrivacy, which knows worktrees, links and moves). `fresh`: looked at
+  // now, not from an answer kept from before.
+  threadPrivate?: (rec: ThreadRecord, fresh?: boolean) => boolean;
+  // Whether agents connected over MCP may still write in a thread, looked at
+  // now (set by outside-agents.ts; asked by agentShut, runner/outside.ts).
+  agentsReach?: (rec: ThreadRecord) => boolean;
   // The same as last said on the summaries (runner/mail.ts, noteMailWatching).
   mailWatched = false;
 

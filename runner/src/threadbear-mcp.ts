@@ -24,6 +24,7 @@ import { resetHintWords } from './reset-hint.ts';
 import { signInWords } from './sign-in-state.ts';
 import { findPool, poolLine } from './pools.ts';
 import { MCP_SOURCE } from './connected-agent.ts';
+import { strictest } from './runner/outside.ts';
 import { AGENT_MESSAGE_PREFIX, EFFORT_LEVELS, ErrorCode, PERSISTENT_EFFORT, MOVE_MESSAGE_PREFIX, RpcError, sentByAgent } from './protocol.ts';
 import type { Scheduler } from './schedules.ts';
 import { checkZone, nextRun, parseCron } from './cron.ts';
@@ -3389,7 +3390,7 @@ export function buildThreadbearTools(
           // Written by a thread outside content holds back: it holds that one
           // back too (runner/outside.ts), whether it was held as it wrote it
           // or since (Codex's third review).
-          const mark = markBefore ?? (await control.get(selfId)).outside?.source;
+          const mark = strictest(markBefore, (await control.get(selfId)).outside?.source);
           // Lowered while the move was saved: not sent (here, and again by
           // the runner as it's queued).
           await sameCaller(caller);

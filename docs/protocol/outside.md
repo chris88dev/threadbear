@@ -250,17 +250,21 @@ else it's refused. It starts held back from its first turn, with
 capped by the hold.
 
 **What's on offer.** The runner says, thread by thread: a row it publishes
-carries `offered: { folder }` when these agents may see it, and `folder` is where
-a new thread beside it would start. A row has none while the experiment is off,
-or for an archived thread, a sample, one in a private folder (or that began in
-one), or one in a project with a private folder. The backend shows and takes
+carries `offered: { folder }` when these agents may see it, and `folder` is
+where a new thread beside it would start. A row has none while the experiment is
+off, or for an archived thread, a sample, one in a private folder (or that began
+in one), or one in a project with a private folder. The backend shows and takes
 messages only for rows with it, and drops it from what it gives a phone, a
 browser or another runner. A place is a folder or project of a thread on offer,
 given to the agent as a hashed id, so no path it sends is ever used; with none,
-a new thread starts in the main Mac's usual folder. The runner looks at the folder
-again as it starts one, where it really leads and not from an answer it kept, and
-starts the thread there. A thread that isn't on offer is answered as one that
-isn't there, on a computer that's off or behind too.
+a new thread starts in the main Mac's usual folder. As one writes to a thread or
+starts one, the runner looks at every folder that thread or place is judged by
+(where it moved from, its worktree, its projects' folders) as it is now and not
+from an answer it kept, and starts a new thread where its folder really leads. A
+thread nobody writes to goes by an answer up to half an hour old, so its row can
+stay on offer that long after a link in its path is pointed into a private
+folder; marking a folder private counts at once. A thread that isn't on offer is
+answered as one that isn't there, on a computer that's off or behind too.
 
 **Off, older and disconnected.** Each runner's heartbeat carries
 `outsideAgents: "on" | "off"`, from API 203. The main Mac's is the switch for
@@ -275,12 +279,15 @@ waiting (`dropOutsideCommands`). A sign-in that's revoked, or runs out, takes it
 connections out of the component too (`outsideAgents:dropConnections`), so they
 can't refresh either.
 
-A message a runner has already put in a thread's queue goes by the switch there
-once more as it leaves the queue, and as it's handed over (`agentSwitchedOff`):
-off, it's dropped, one kept for a Codex thread's next message included, and a note
-in the thread says so, on the phone and the website too. What a held thread itself
-says to others still goes, held. A disconnect doesn't reach that far: the runner
-isn't told of one, so what it has taken still runs.
+A message a runner has already taken in is judged once more each time it may go
+on to the thread's agent (`agentShut`): as it leaves the queue, as its turn
+starts and its words go, after a cold thread's compaction, kept for a Codex
+thread's next message, or said again after a Sprite was out of reach. If the
+switch there is off, or the thread isn't on offer any more (its folder made
+private, say), it's dropped, and a note in the thread says which, on the phone
+and the website too. What a held thread itself says to others still goes, held.
+A disconnect doesn't reach that far: the runner isn't told of one, so what it
+has taken still runs.
 
 **On to another runner.** A held thread's words carry `outside: "mcp"` to other
 threads as an email's do. A runner from before API 203 would take that mark for
@@ -301,8 +308,13 @@ These stay open:
   it reads what it says: the cards are only for what sends elsewhere;
 - a message a runner has already taken into a thread's queue isn't taken back by
   a disconnect;
+- each runner goes by its own switch: with the main Mac's turned off, a message
+  already in the queue of a thread on another computer, where it's still on, runs
+  there (nothing that runner reads from the backend says the main one's is off);
 - a release from before API 203 put back on the Mac would treat a thread held for
-  `"mcp"` as held for an email, so with the email switch off it would free it.
+  `"mcp"` as held for an email, so with the email switch off it would free it,
+  and would take one of these messages still in a queue for an email's too. Turn
+  the experiment off, or let them go through, before putting an older one back.
 
 ### A linked runner.json, and what the watcher runs
 

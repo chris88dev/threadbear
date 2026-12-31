@@ -51,6 +51,8 @@ export class OutsideAgents {
     this.isPrivateFolder = o.isPrivateFolder;
     this.privateFolders = o.privateFolders;
     this.elsewhere = o.elsewhere ?? (() => undefined);
+    // One it took in goes by the same answer as it reaches the thread's agent.
+    this.runner.agentsReach = (rec) => this.offered(rec, true) !== undefined;
   }
 
   on(): boolean {
@@ -60,7 +62,7 @@ export class OutsideAgents {
   /** A project with a private folder is private whole, as tasks have it (main.ts, isPrivateProject). */
   private projectOffered(id: string): ProjectRecord | undefined {
     const p = this.projects.record(id);
-    return p && !p.archived && !p.folders.some((f) => this.isPrivateFolder(f)) ? p : undefined;
+    return p && !p.archived && !p.folders.some((f) => this.isPrivateFolder(f, true)) ? p : undefined;
   }
 
   /**
@@ -68,19 +70,14 @@ export class OutsideAgents {
    * new one beside it would start in: undefined for one in a private folder
    * (or that came from one), in a project with a private folder, archived, a
    * sample, or with the experiment off. The backend shows them only threads
-   * this says yes to (sync.ts, the row's `offered`).
+   * this says yes to (sync.ts, the row's `offered`). `fresh`: every folder
+   * looked at now, for one about to be written to.
    */
-  offered(rec: ThreadRecord): { folder: string } | undefined {
-    if (!this.on() || rec.archivedAt || rec.sample || this.runner.isThreadPrivate(rec)) return undefined;
-    if (rec.projects?.some((m) => this.projects.record(m.id)?.folders.some((f) => this.isPrivateFolder(f)))) return undefined;
+  offered(rec: ThreadRecord, fresh = false): { folder: string } | undefined {
+    if (!this.on() || rec.archivedAt || rec.sample || this.runner.isThreadPrivate(rec, fresh)) return undefined;
+    if (rec.projects?.some((m) => this.projects.record(m.id)?.folders.some((f) => this.isPrivateFolder(f, fresh)))) return undefined;
     const folder = carryOnCwd(rec);
-    return this.isPrivateFolder(folder) ? undefined : { folder };
-  }
-
-  // As it's written to: its folder looked at now, too.
-  private offeredNow(rec: ThreadRecord): boolean {
-    const offer = this.offered(rec);
-    return offer !== undefined && !this.isPrivateFolder(offer.folder, true);
+    return this.isPrivateFolder(folder, fresh) ? undefined : { folder };
   }
 
   /** The same for a thread by its id, one a runner before this one still has included. */
@@ -90,11 +87,17 @@ export class OutsideAgents {
     return rec && this.offered(rec);
   }
 
-  /** What moves when any thread's offer may have, besides the thread itself. */
+  /**
+   * What moves when any thread's offer may have, besides the thread itself:
+   * the switch, the private folders and what's in one now. An idle thread
+   * whose folder is a link pointed into one since shows up here once the
+   * answer kept about it runs out, within half an hour.
+   */
   key(): string {
     if (!this.on()) return 'off';
+    const threads = [...this.runner.threads.values()].filter((st) => !st.rt.deleted && !st.rec.archivedAt && this.runner.isThreadPrivate(st.rec));
     const hidden = this.projects.list({ archived: true }).filter((p) => p.folders.some((f) => this.isPrivateFolder(f)));
-    return JSON.stringify([this.privateFolders(), hidden.map((p) => p.id).sort()]);
+    return JSON.stringify([this.privateFolders(), hidden.map((p) => p.id).sort(), threads.map((st) => st.rec.id).sort()]);
   }
 
   /** An `outside` command, or a throw with what to tell the agent. */
@@ -109,7 +112,7 @@ export class OutsideAgents {
     // A runner finishing the thread's turn may be one from before these
     // messages, which would take this for an email's.
     if (!st && this.elsewhere(threadId)) throw new RpcError(ErrorCode.busy, HANDING_OVER);
-    if (!st || st.rt.deleted || !this.offeredNow(st.rec)) throw new RpcError(ErrorCode.notAllowed, NOT_OFFERED);
+    if (!st || st.rt.deleted || !this.offered(st.rec, true)) throw new RpcError(ErrorCode.notAllowed, NOT_OFFERED);
     const busy = Boolean(st.rt.turn) || st.rec.queue.length > 0;
     // Never the user's: held as it reaches the agent, and it waits for the
     // turn that's running rather than steering it. No ceiling: the hold is
@@ -162,7 +165,7 @@ export class OutsideAgents {
     }
     if (!at) return this.usual();
     const cwd = path.resolve(at.folder);
-    if (!isDirectory(cwd) || ![...this.runner.threads.values()].some((st) => !st.rt.deleted && this.offered(st.rec)?.folder === cwd)) {
+    if (!isDirectory(cwd) || ![...this.runner.threads.values()].some((st) => !st.rt.deleted && this.offered(st.rec)?.folder === cwd && this.offered(st.rec, true))) {
       throw new RpcError(ErrorCode.notAllowed, PLACE_NOT_OFFERED);
     }
     return this.checked(cwd, PLACE_NOT_OFFERED);

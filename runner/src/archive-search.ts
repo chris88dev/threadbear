@@ -2744,9 +2744,9 @@ export class FolderPrivacy {
     return answer;
   }
 
-  thread(rec: PrivacyRecord): boolean {
+  thread(rec: PrivacyRecord, fresh = false): boolean {
     if (rec.wasPrivate || rec.sample) return true;
-    return threadDirs(rec).some((d) => this.folder(d));
+    return threadDirs(rec).some((d) => this.folder(d, fresh));
   }
 }
 const FOLDER_PRIVACY_MS = 30 * 60_000;

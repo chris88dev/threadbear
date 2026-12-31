@@ -163,9 +163,9 @@ export const hibernationPart = {
 
   // Whether nothing of a thread may be shown to a model: its folder is
   // marked private, or it came from one. A sample isn't.
-  isThreadPrivate(this: Runner, rec: ThreadState['rec']): boolean {
+  isThreadPrivate(this: Runner, rec: ThreadState['rec'], fresh = false): boolean {
     if (!this.threadPrivate) return Boolean(rec.wasPrivate || this.models?.isPrivateFolder?.(rec.cwd));
-    return this.threadPrivate(rec.sample ? { ...rec, sample: undefined } : rec);
+    return this.threadPrivate(rec.sample ? { ...rec, sample: undefined } : rec, fresh);
   },
 
   // Threads hibernating until Mike next talks about something, or (`happened`)
