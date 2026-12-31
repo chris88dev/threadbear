@@ -63,9 +63,10 @@ tinker-desk '~/.local/bin/desk "<cmd>"'`), removed after. How: features/README.m
   one; one started elsewhere borrows a spare with `./borrow-worktree.sh` (never
   `git worktree add`) and gives it back with `--give-back <dir>` once landed. In a shared
   checkout, stage your own paths by name, never `git add -A`.
-- Land through `tb land` in your worktree (`runner/bin/tb` if `tb` isn't found), in the
-  background with a 7200000 ms timeout (the queue outlasts 30 minutes). Never push
-  main (git refuses) or merge by hand. Refusals say what to fix (docs/thread-worktrees.md).
+- Land through `tb land` in your worktree (`runner/bin/tb` if needed) with a 7200000 ms timeout.
+  With Full access, run it in the background. On Auto or Ask, keep it in the foreground
+  and the turn open for approval. Ending the turn can cancel the card. If it expires,
+  ask Mike to press Land. Never push main or merge by hand (docs/thread-worktrees.md).
 - On Mike's Hetzner Cloud runner git may push only `cloud/**` branches: push your work as
   `cloud/<topic>` and say so. Landing happens from the main Mac.
 - The live runner and installed apps follow main by themselves. After landing an app
