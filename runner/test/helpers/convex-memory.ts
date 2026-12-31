@@ -140,7 +140,11 @@ const fakes: Record<string, Record<string, unknown>> = {
       }
       registerRoutes(http: { route: (r: unknown) => void }) {
         for (const method of ['POST', 'OPTIONS']) http.route({ path: '/mcp', method, handler: { _handler: async (_ctx: unknown, req: Request) => new Response(`the component: ${await req.text()}`) } });
-        http.route({ path: '/mcp/oauth/authorize', method: 'GET', handler: { _handler: async () => new Response('the component') } });
+        // `make`: a good request, of that id. `refuse`: one it sends back to the agent's own address, which can say anything.
+        http.route({ path: '/mcp/oauth/authorize', method: 'GET', handler: { _handler: async (_ctx: unknown, req: Request) => {
+          const q = new URL(req.url).searchParams;
+          return new Response(null, { status: 302, headers: { Location: q.has('refuse') ? `https://agent.example/connect?error=invalid_scope&request=${q.get('refuse')}` : `https://site.example/connect?request=${q.get('make')}` } });
+        } } });
       }
       api(o: { getUserId: () => Promise<string> }) {
         return { authorize: { _handler: async (_ctx: unknown, a: { approve: boolean }) => ({ redirectUrl: `https://agent.example/?${a.approve ? 'code' : 'denied'}&for=${await o.getUserId()}` }) } };

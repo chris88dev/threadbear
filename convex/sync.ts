@@ -34,6 +34,7 @@ import { type Full, UPLOAD_CLAIM_MS, newClaim } from './uploads';
 import { sizeText } from '../runner/src/storage-full';
 import { cleanReply, shownWords } from '../runner/src/mail-reply';
 import { allowArchive, clearArchive, clearArchiveAllowed, type ClearBudget, dropNum, dropTextFile, endArchive, expireIndexParts, markGone, pruneTextUploads, PURGE_SEGMENTS, purgeRetiredSegments, PUT_MAX_PARTS } from './archiveFiles';
+import { closeConnectWindow } from './outsideAgents';
 import { issueToken as makeToken, issuePairingCode as makePairingCode, listTokens as allTokens, revokeToken as revokeOne, tokenInfo, tokenKind, MAX_DAYS } from './tokens';
 import {
   ACCESS_REQUEST_LIMITS,
@@ -2082,7 +2083,10 @@ export const heartbeat = mutation({
         await ctx.scheduler.runAfter(interval + 90_000, internal.cloudRunner.sample, identity);
       }
     }
-    if (existing?.outsideAgents === 'on' && runner.outsideAgents !== 'on') await dropOutsideEverywhere(ctx);
+    if (existing?.outsideAgents === 'on' && runner.outsideAgents !== 'on') {
+      await dropOutsideEverywhere(ctx);
+      await closeConnectWindow(ctx);
+    }
     if (!!existing?.taskWorkspace !== !!runner.taskWorkspace) {
       const optIn = await ctx.db.query('taskWorkspaces').withIndex('by_runnerId', (q) => q.eq('runnerId', runner.runnerId)).unique();
       if (runner.taskWorkspace && !optIn) await ctx.db.insert('taskWorkspaces', { runnerId: runner.runnerId });

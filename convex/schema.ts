@@ -1910,6 +1910,11 @@ export const appSchema = defineSchema({
   // a newer live subscription snapshot from another device.
   starredModels: defineTable({ models: v.array(v.string()), rev: v.optional(v.number()) }),
 
+  // The user has asked to connect an agent outside Threadbear (outsideAgents.ts
+  // openWindow): one row at most, gone once an agent is let in. `requests`: the
+  // ones that came since it opened, the only ones it's for.
+  connectWindows: defineTable({ until: v.number(), openedBy: v.id('tokens'), requests: v.array(v.string()) }),
+
   // Stable opt-in for live queries. They should not read the whole task
   // list again every time the runner sends its heartbeat.
   taskWorkspaces: defineTable({ runnerId: v.string() }).index('by_runnerId', ['runnerId']),

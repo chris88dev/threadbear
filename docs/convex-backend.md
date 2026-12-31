@@ -547,6 +547,17 @@ runner is from before, the routes answer 403 to everything but a
 preflight, `mcp:authorize` and `mcp:createApiKey` refuse, no tool runs, and
 no command it left waiting is handed out. The website's pages say it's off.
 
+Connecting has to start from the website's Connected agents page. Connect an
+agent there calls `mcp:openConnecting`, which puts one row in `connectWindows`:
+good for ten minutes, while the browser that opened it stays signed in.
+`/mcp/oauth/authorize`, where an agent sends the browser, only makes a request
+while there is one, and `http.ts` then adds the request's id to it. Outside that
+it sends the browser to `/connect?request=closed`. `mcp:authorize` allows only a
+request on the row, and deletes the row as it does, in one mutation
+(`useConnecting`). A heartbeat that says off deletes it too. So a link somebody
+sent has nothing to allow, even if its page makes the owner go and open
+connecting, as that request came first.
+
 The tools call internal functions in `convex/mcpThreads.ts`. Every call
 starts at `mcpThreads:admit`, which checks the switch, the sign-in, that the
 connection is still there and its scope, and counts the call. Each function
@@ -593,23 +604,28 @@ This deployment has one owner and no user accounts. The owner is whoever
 holds a good phone or browser token, as for the phone's API. A connection
 acts for the browser token that allowed it: its user id in the component
 is that token's row id in `tokens`, and its commands are queued as issued by
-that token. Revoking the browser in Settings stops its connections. The
+that token. Revoking the browser in Settings stops its connections, and
+`outsideAgents:dropConnections` then takes them out of the component, so they
+can't refresh or list the tools either (hourly for a sign-in that ran out). The
 component's own consent functions look for a signed-in user in `ctx.auth`,
-which nothing here sets, so `mcp.ts` doesn't export them. It exports five
+which nothing here sets, so `mcp.ts` doesn't export them. It exports six
 functions that each take `token` and check it first:
 
 - `mcp:authRequest({ token, requestId })`: the client's name (its own claim,
   so made safe as `agentName` does and shown as one), the host or app it will
   be sent back to, and the scopes asked for, for the website's
-  `/connect?request=<id>` page. Null once the request is ten minutes old, and
-  `{ off }` while the experiment is off.
+  `/connect?request=<id>` page, with `until`, when the window closes. Null once
+  the request is ten minutes old, `{ off }` while the experiment is off, and
+  `{ closed: true }` for one that isn't the open window's.
+- `mcp:openConnecting({ token })`: opens the window, or leaves an open one as it
+  is. Returns the server's `url` and `until`.
 - `mcp:authorize({ token, requestId, approve })`: Allow or Deny. Returns
   the address that takes the browser back to the agent.
-- `mcp:connections({ token })`: the server's address, and each connection
-  and API key with its scopes and when it was last used, for every token
-  that is neither revoked nor expired. `off` while the experiment is off.
+- `mcp:connections({ token })`: `connecting` (the server's address and `until`)
+  while the window is open, and each connection and API key with its scopes and
+  when it was last used, for every token that is neither revoked nor expired. `off` while the experiment is off.
 - `mcp:revokeConnection({ token, id })`, which also fails whatever that
-  connection left waiting.
+  connection left waiting. What a runner has already taken stays with it.
 - `mcp:createApiKey({ token, name, readOnly? })`: a key for
   `Authorization: Bearer`, returned once. `npx convex run
   mcp:createApiKeyForUser '{"userId":"<a tokens row id>"}'` makes one from
@@ -621,8 +637,8 @@ never `javascript:` and the like), and a request must name one of them
 exactly. PKCE with S256 is required. A code works once and lasts a minute.
 Codes, tokens and keys are stored as hashes. A token is good only for this
 server's address. A request from a web page (an `Origin` header) is refused.
-Any app can register any name and any https address, so the Allow page is the
-guard: it says where the connection goes and that nobody checked the name. It
+Any app can register any name and any https address, so the window and the Allow
+page are the guard: it says where the connection goes and that nobody checked the name. It
 can't be framed (`frame-ancestors`), and Allow is a call with the browser's
 token in it, not a cookie, so another site can't press it.
 

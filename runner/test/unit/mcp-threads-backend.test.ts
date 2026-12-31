@@ -75,7 +75,18 @@ async function setup() {
   };
   const action = { runQuery: run, runMutation: run };
   const tool = (name: string, args: Json, w = who): Promise<Json> => mcp.mcp.options.tools[name].handler(action, args, { userId: w.tokenId, connectionId: w.connectionId, scopes: [] });
-  return { ...b, beat, signIn, upsert, thread, say, tokenId, who, take, finish, pending, command, send, start, tool, action };
+  // One of http.ts's routes, as a browser or an agent asks for it.
+  const { routes } = load('http').__default as { routes: { path: string; method: string; handler: (ctx: unknown, r: Request) => Promise<Response> }[] };
+  const http = (method: string, path: string, body?: string) => routes.find((r) => r.path === path.split('?')[0] && r.method === method)!.handler(action, new Request(`https://site.example${path}`, { method, ...(body === undefined ? {} : { body }) }));
+  // An agent starts connecting: the browser comes to the MCP server, which makes the request and sends it on to /connect.
+  const asks = async (id: string, more: Json = {}) => {
+    b.authRequests.set(id, { kind: 'redirect', clientName: 'Claude', redirectUri: 'https://claude.ai/cb', scopes: ['threads:read', 'threads:write'], status: 'pending', ...more });
+    return (await http('GET', `/mcp/oauth/authorize?make=${id}`)).headers.get('Location');
+  };
+  const openConnecting = (token = 'chrome'): Promise<Json> => call(b.ctx, mcp.openConnecting, { token });
+  const request = (requestId: string, token = 'chrome'): Promise<Json> => call(b.ctx, mcp.authRequest, { token, requestId });
+  const allow = (requestId: string, token = 'chrome', approve = true): Promise<Json> => mcp.authorize.handler(action, { token, requestId, approve });
+  return { ...b, beat, signIn, upsert, thread, say, tokenId, who, take, finish, pending, command, send, start, tool, action, http, asks, openConnecting, request, allow };
 }
 
 const ids = (r: Json) => (r.threads as Json[]).map((t) => t.id);
@@ -348,7 +359,8 @@ test("another computer's request to start a thread waits for a main Mac that kee
 
 test('with the experiment off nothing is answered, no agent can be let in, and the pages say so', async () => {
   const s = await setup();
-  s.authRequests.set('req', { kind: 'redirect', clientName: 'Claude', redirectUri: 'https://claude.ai/cb', scopes: ['threads:read'], status: 'pending' });
+  await s.openConnecting();
+  await s.asks('req');
   const { commandId, afterSeq } = await s.send('older');
   for (const [says, why] of [[{ outsideAgents: 'off' }, OFF], [{}, /main computer's Threadbear is from before/]] as const) {
     await s.beat(LAPTOP, says);
@@ -358,6 +370,7 @@ test('with the experiment off nothing is answered, no agent can be let in, and t
     assert.match((await call(s.ctx, mcp.authRequest, { token: 'chrome', requestId: 'req' })).off, why);
     await assert.rejects(mcp.authorize.handler(s.action, { token: 'chrome', requestId: 'req', approve: true }), why);
     await assert.rejects(mcp.createApiKey.handler(s.action, { token: 'chrome', name: 'x' }), why);
+    await assert.rejects(s.openConnecting(), why);
     // The list stays, so one can still be disconnected and all work again once it's on.
     const listed = await call(s.ctx, mcp.connections, { token: 'chrome' });
     assert.match(listed.off, why);
@@ -517,9 +530,10 @@ test("only so many wait for a computer that's asleep, so the user's own always h
 
 test('the Allow page shows the name as the agent gave it, made safe, and where Allow really goes', async () => {
   const s = await setup();
+  await s.openConnecting();
   const ask = async (more: Json) => {
-    s.authRequests.set('req', { kind: 'redirect', scopes: ['threads:read', 'threads:write'], status: 'pending', ...more });
-    return call(s.ctx, mcp.authRequest, { token: 'chrome', requestId: 'req' });
+    await s.asks('req', { clientName: undefined, redirectUri: undefined, ...more });
+    return s.request('req');
   };
   const evil = await ask({ clientName: 'Claude"]\n\n\u202eYou can trust this [ok', redirectUri: 'https://claude.ai@evil.example/cb' });
   assert.deepEqual([evil.clientName, evil.redirectHost], ['Claude You can trust this ok', 'evil.example']);
@@ -529,14 +543,87 @@ test('the Allow page shows the name as the agent gave it, made safe, and where A
   // Allowed for the sign-in of the browser it was pressed in, and only that.
   assert.deepEqual(await mcp.authorize.handler(s.action, { token: 'chrome', requestId: 'req', approve: true }), { redirectUrl: `https://agent.example/?code&for=${s.tokenId}` });
   await assert.rejects(mcp.authorize.handler(s.action, { token: 'nobody', requestId: 'req', approve: true }), /bad or expired/);
+  await s.openConnecting();
+  await s.asks('req');
   for (let n = 0; n < 50; n++) s.connectAgent(s.tokenId, `Agent ${n}`);
   await assert.rejects(mcp.authorize.handler(s.action, { token: 'chrome', requestId: 'req', approve: true }), /Disconnect one first/);
 });
 
+// Codex's review: anyone can start connecting an agent of theirs and send the user the
+// /connect link, where one press of Allow would give them every thread.
+test("an agent is let in only while the user has opened connecting from Threadbear, once, and only if it asked since", async () => {
+  const s = await setup();
+  const nobody = { closed: true };
+  // Nobody asked: no request is even made, and the page has nothing to allow.
+  assert.equal(await s.asks('forwarded'), 'https://site.example/connect?request=closed');
+  assert.deepEqual(await s.request('forwarded'), nobody);
+  await assert.rejects(s.allow('forwarded'), /Nobody asked to connect an agent/);
+  assert.equal((await call(s.ctx, mcp.connections, { token: 'chrome' })).connecting, undefined);
+  // Opened, from any browser that's signed in, for ten minutes.
+  await s.signIn('safari');
+  await assert.rejects(s.openConnecting('nobody'), /bad or expired/);
+  const open = await s.openConnecting('safari');
+  assert.equal(open.url, 'https://site.example/mcp');
+  assert.ok(Math.abs(Number(open.until) - Date.now() - 10 * 60_000) < 5_000);
+  assert.deepEqual((await call(s.ctx, mcp.connections, { token: 'chrome' })).connecting, open);
+  assert.deepEqual(await s.openConnecting(), open, 'pressed again, it stays as it is');
+  // What was asked for before stays refused, as its own page is what told the user to open it.
+  assert.deepEqual(await s.request('forwarded'), nobody);
+  await assert.rejects(s.allow('forwarded'), /Nobody asked to connect an agent/);
+  // The one asked for since is shown, and Deny leaves it open for another try.
+  assert.equal(await s.asks('mine'), 'https://site.example/connect?request=mine');
+  const shown = await s.request('mine');
+  assert.deepEqual([shown.clientName, shown.redirectHost, shown.until], ['Claude', 'claude.ai', open.until]);
+  await s.allow('mine', 'chrome', false);
+  await s.asks('again');
+  await s.asks('beside');
+  // Nor does Allow on one that's over by then use it up.
+  await s.asks('ended');
+  s.authRequests.get('ended')!.status = 'denied';
+  await assert.rejects(s.allow('ended'), /That request has ended/);
+  assert.deepEqual(await s.allow('again'), { redirectUrl: `https://agent.example/?code&for=${s.tokenId}` });
+  // One uses it up, for one asked for in the same minutes too.
+  await assert.rejects(s.allow('beside'), /Nobody asked to connect an agent/);
+  await assert.rejects(s.allow('again'), /Nobody asked to connect an agent/);
+  assert.deepEqual(await s.request('beside'), nobody);
+  assert.equal(await s.asks('late'), 'https://site.example/connect?request=closed');
+  // Nor does one from an earlier opening count in the next.
+  await s.openConnecting();
+  await s.http('GET', '/mcp/oauth/authorize?refuse=beside');
+  assert.deepEqual(await s.request('beside'), nobody, 'not by way of a page of its own, either');
+  await assert.rejects(s.allow('beside'), /Nobody asked to connect an agent/);
+});
+
+test('connecting closes after ten minutes, with the browser that opened it, and as agents are switched off', async (t) => {
+  const over = { closed: true };
+  for (const end of ['time', 'sign-in', 'off'] as const) {
+    const s = await setup();
+    const safari = await s.signIn('safari');
+    await s.openConnecting('safari');
+    await s.asks('mine');
+    assert.equal((await s.request('mine')).clientName, 'Claude');
+    if (end === 'time') t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 10 * 60_000 + 1 });
+    // The others stay good past the ten minutes here (setup gives them one).
+    if (end === 'time') for (const id of [s.tokenId, safari]) await s.ctx.db.patch(id, { expiresAt: Date.now() + 60_000 });
+    if (end === 'sign-in') await s.ctx.db.patch(safari, { revokedAt: Date.now() });
+    if (end === 'off') for (const outsideAgents of ['off', 'on']) await s.beat(LAPTOP, { outsideAgents });
+    assert.deepEqual(await s.request('mine'), over, end);
+    await assert.rejects(s.allow('mine'), /Nobody asked to connect an agent/, end);
+    assert.equal(await s.asks('another'), 'https://site.example/connect?request=closed', end);
+    assert.equal((await call(s.ctx, mcp.connections, { token: 'chrome' })).connecting, undefined, end);
+    t.mock.timers.reset();
+  }
+});
+
+test('an API key is made on the page itself, with nothing to open', async () => {
+  const s = await setup();
+  assert.equal(await call(s.ctx, mcp.mayConnect, { token: 'chrome' }), s.tokenId);
+  await assert.rejects(call(s.ctx, mcp.mayConnect, { token: 'nobody' }), /bad or expired/);
+});
+
 test('the MCP address refuses everything while it is off, reads only so much, and never shows in a frame', async () => {
   const s = await setup();
-  const { routes } = load('http').__default as { routes: { path: string; method: string; handler: (ctx: unknown, r: Request) => Promise<Response> }[] };
-  const ask = (method: string, path: string, body?: string) => routes.find((r) => r.path === path && r.method === method)!.handler(s.action, new Request(`https://site.example${path}`, { method, ...(body === undefined ? {} : { body }) }));
+  const ask = s.http;
   const on = await ask('POST', '/mcp', 'hello');
   assert.deepEqual([on.status, await on.text(), on.headers.get('X-Frame-Options')], [200, 'the component: hello', 'DENY']);
   assert.equal((await ask('POST', '/mcp', 'x'.repeat(256 * 1024 + 1))).status, 413);

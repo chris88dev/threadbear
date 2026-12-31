@@ -6,7 +6,14 @@
 // is sent here by the MCP server's /mcp/oauth/authorize, and Allow or Deny
 // calls mcp:authorize, which answers with the address to send the browser
 // back to. Without a request it lists the connected agents and API keys
-// (mcp:connections), with Disconnect and a form that makes an API key.
+// (mcp:connections), with Disconnect, Connect an agent and a form that makes an
+// API key.
+//
+// Anyone can start connecting an agent of their own and send somebody else the
+// link to its request, so there's only something to allow for ten minutes after
+// Connect an agent is pressed here, once (convex/outsideAgents.ts openWindow).
+// Outside that the consent page says so, and has no button or link that opens
+// it: whoever sent the link would only have to say to press that first.
 //
 // Those need this browser signed in, since the functions take its token
 // (App.tsx shows the sign-in page otherwise). Only the browser the agent sent
@@ -15,12 +22,13 @@
 //
 // It's an experiment (convex/outsideAgents.ts): while it's off, both pages say
 // so in the backend's words, which name where the switch is.
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { useAction, useMutation, useQuery } from 'convex/react';
 import { ConvexError } from 'convex/values';
 import { api } from '../../convex/_generated/api';
 import { go } from './route';
 import { day } from './format';
+import type { FunctionReturnType } from 'convex/server';
 
 const SCOPE_WORDS: Record<string, string> = { 'threads:read': 'read', 'threads:write': 'send messages and start threads' };
 
@@ -62,8 +70,27 @@ function SwitchedOff({ children }: { children: ReactNode }) {
   );
 }
 
+// Whether that time is still to come. The page draws itself again as it
+// passes, which nothing the backend sends would make it do.
+function useBefore(until: number | undefined): boolean {
+  const [passed, setPassed] = useState<number>();
+  useEffect(() => {
+    if (until === undefined) return;
+    const timer = setTimeout(() => setPassed(until), Math.max(0, until - Date.now()));
+    return () => clearTimeout(timer);
+  }, [until]);
+  return until !== undefined && passed !== until;
+}
+
+type AuthRequest = FunctionReturnType<typeof api.mcp.authRequest>;
+
 function Consent({ token, requestId }: { token: string; requestId: string }) {
-  const request = useQuery(api.mcp.authRequest, { token, requestId });
+  const now = useQuery(api.mcp.authRequest, { token, requestId });
+  // As it was when a button was pressed: allowing one ends it, and the page
+  // stays as it is until the browser has gone back to the agent.
+  const [pressed, setPressed] = useState<AuthRequest>();
+  const request = pressed ?? now;
+  const open = useBefore(request && 'until' in request ? request.until : undefined);
   const authorize = useAction(api.mcp.authorize);
   // Which button was pressed, while its answer is on its way: both are
   // disabled until then, and the page leaves for the agent when it lands.
@@ -77,6 +104,14 @@ function Consent({ token, requestId }: { token: string; requestId: string }) {
       </Page>
     );
   if (request && 'off' in request) return <SwitchedOff>{request.off}</SwitchedOff>;
+  if (request && ('closed' in request || (!open && !pressed)))
+    return (
+      <Page>
+        <h1>No agent to connect</h1>
+        <p>Nobody asked to connect an agent from Threadbear just now, so there’s nothing to allow here.</p>
+        <p className="muted small">If you’re connecting one yourself, start from Connected agents, in Threadbear’s menu on this website, then connect again from the agent. If a link brought you here, you can close this page.</p>
+      </Page>
+    );
   if (request === null || request.status !== 'pending')
     return (
       <Page>
@@ -86,12 +121,14 @@ function Consent({ token, requestId }: { token: string; requestId: string }) {
     );
   const decide = async (approve: boolean) => {
     setDeciding(approve ? 'allow' : 'deny');
+    setPressed(request);
     setFailed(null);
     try {
       const { redirectUrl } = await authorize({ token, requestId, approve });
       window.location.assign(redirectUrl);
     } catch (e) {
       setFailed(problem(e));
+      setPressed(undefined);
       setDeciding(null);
     }
   };
@@ -132,6 +169,9 @@ function Connections({ token }: { token: string }) {
   const data = useQuery(api.mcp.connections, { token });
   const revoke = useMutation(api.mcp.revokeConnection);
   const createApiKey = useAction(api.mcp.createApiKey);
+  const openConnecting = useMutation(api.mcp.openConnecting);
+  const open = useBefore(data?.connecting?.until);
+  const [opening, setOpening] = useState(false);
   // The connection whose Disconnect is on its way.
   const [revoking, setRevoking] = useState<string | null>(null);
   const [name, setName] = useState('');
@@ -147,6 +187,18 @@ function Connections({ token }: { token: string }) {
         <p>Loading…</p>
       </Page>
     );
+  const connect = async () => {
+    setOpening(true);
+    setFailed(null);
+    try {
+      const { url } = await openConnecting({ token });
+      // Some browsers only let a press copy at once: the address has its own Copy button then.
+      await navigator.clipboard.writeText(url).catch(() => {});
+    } catch (e) {
+      setFailed(problem(e));
+    }
+    setOpening(false);
+  };
   const disconnect = async (id: string) => {
     setRevoking(id);
     setFailed(null);
@@ -176,8 +228,23 @@ function Connections({ token }: { token: string }) {
           <b>Off.</b> {data.off} {data.connections.length ? 'The ones below are kept, and none of them works until then.' : null}
         </p>
       ) : null}
-      <p className="muted">Agents outside Threadbear, such as Claude, can list your threads, read them, send them messages and start new ones through this address. Add it to the agent as a custom connector or MCP server, and it will bring you back here to allow it. Threads in private folders and archived ones are left out.</p>
-      <Copyable text={data.url} what="the address" />
+      <p className="muted">Agents outside Threadbear, such as Claude, can list your threads, read them, send them messages and start new ones. Threads in private folders and archived ones are left out.</p>
+      {data.connecting && open ? (
+        <div className="connect-made">
+          <p>
+            One agent can connect until <b>{new Date(data.connecting.until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</b>. Add this address to it as a custom connector or MCP server, and it brings you back here to allow it.
+          </p>
+          <Copyable text={data.connecting.url} what="the address" />
+        </div>
+      ) : (
+        <p>
+          <button className="btn primary" disabled={opening || !!data.off} title={data.off ? 'Agents outside Threadbear are switched off' : 'Copy the address to give an agent, and let one connect in the next ten minutes'} onClick={() => void connect()}>
+            {opening ? <span className="spinner" /> : null}
+            Connect an agent
+          </button>
+        </p>
+      )}
+      {data.connections.length ? <p className="muted small">Disconnect stops an agent reading or sending anything more at once. A message a thread has already been given stays there.</p> : null}
       {data.connections.length ? (
         <ul className="connect-list">
           {data.connections.map((c) => (

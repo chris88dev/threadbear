@@ -525,11 +525,32 @@ async function gated(ctx: ActionCtx, request: Request, inner: Handler): Promise<
   if (request.method === 'OPTIONS') return inner(ctx, request);
   const off = await ctx.runQuery(internal.outsideAgents.off, {});
   if (off) return refusedMcp(403, 'access_denied', off);
+  if (new URL(request.url).pathname === MCP_AUTHORIZE_PATH) return startConnecting(ctx, request, inner);
   if (request.method !== 'POST') return inner(ctx, request);
   const body = await cappedBytes(request, MCP_BODY_MAX);
   if (!body) return refusedMcp(413, 'invalid_request', 'That is too long.');
   return inner(ctx, new Request(request.url, { method: request.method, headers: request.headers, body }));
 }
+
+// A browser an agent sent to connect it. The component makes the request and
+// sends the browser on to the site's /connect page with its id. Only while the
+// user has asked for that from Threadbear (outsideAgents.ts openWindow), which
+// is then told whose request it is: outside that the page says so instead.
+const MCP_AUTHORIZE_PATH = '/mcp/oauth/authorize';
+async function startConnecting(ctx: ActionCtx, request: Request, inner: Handler): Promise<Response> {
+  const page = new URL('/connect', process.env.CONVEX_SITE_URL);
+  if (!(await ctx.runQuery(internal.outsideAgents.connecting, {}))) {
+    page.searchParams.set('request', 'closed');
+    return new Response(null, { status: 302, headers: { Location: page.href, 'Cache-Control': 'no-store' } });
+  }
+  const response = await inner(ctx, request);
+  const to = response.headers.get('Location');
+  const sent = to ? new URL(to, page) : undefined;
+  const requestId = sent && sent.origin === page.origin && sent.pathname === page.pathname ? sent.searchParams.get('request') : null;
+  if (requestId) await ctx.runMutation(internal.outsideAgents.noteRequest, { requestId });
+  return response;
+}
+
 function refusedMcp(status: number, error: string, why: string): Response {
   return new Response(JSON.stringify({ error, error_description: why }), { status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' } });
 }

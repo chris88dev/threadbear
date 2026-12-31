@@ -205,6 +205,15 @@ agent then writes to is held for the agent from then on, says so in a second
 note and keeps its `since`, and an email reaching one held for an agent changes
 nothing. Mike's own message, or his Full access pick, lifts either.
 
+**Connecting starts from Threadbear.** An OAuth connection can be allowed only
+while Mike has opened connecting, with Connect an agent on the website's
+Connected agents page (`mcp:openConnecting`): for ten minutes, from any browser
+that's signed in, for one approval, and only for a request made since. Anyone
+can make a request with an agent of their own and send him its `/connect` link,
+so outside that time none is made, the page has no Allow, and it says that
+nobody asked and to start from Connected agents, with no button or link that
+would open it. An API key is made on that page itself, so it needs no window.
+
 **How a message arrives.** The backend queues a command of its own kind,
 `outside`, never `send` or `create`: a runner from before API 203 knows no such
 command, and the backend doesn't queue it one (below). Its args are

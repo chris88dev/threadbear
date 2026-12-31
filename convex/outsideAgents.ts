@@ -98,6 +98,53 @@ export async function outsideGone(ctx: Ctx, c: Doc<'commands'>): Promise<string 
   return live ? undefined : 'The agent that sent it was disconnected before its runner took it.';
 }
 
+// Connecting an agent starts from Threadbear, on the website's Connected
+// agents page, and stays open for this long. Anyone can make a request with an
+// agent of their own and send its /connect link on, so outside that time no
+// request is made and none can be allowed, and one from before it opened never
+// can: the page a sent link shows is what might have made the user open it.
+const CONNECT_MS = 10 * 60_000;
+// More than anyone needs who has another go, and room for a list in one row.
+const REQUESTS_MAX = 200;
+
+/** The open window, if there is one: its time isn't up, and the browser that opened it is still signed in. */
+export async function openWindow(ctx: Ctx): Promise<Doc<'connectWindows'> | undefined> {
+  const w = await ctx.db.query('connectWindows').first();
+  return w && w.until > Date.now() && (await liveSignIn(ctx, w.openedBy)) ? w : undefined;
+}
+
+/** Opens it for ten minutes, or leaves one that's open as it is. When it closes. */
+export async function openConnectWindow(ctx: MutationCtx, openedBy: Id<'tokens'>): Promise<number> {
+  const open = await openWindow(ctx);
+  if (open) return open.until;
+  await closeConnectWindow(ctx);
+  const until = Date.now() + CONNECT_MS;
+  await ctx.db.insert('connectWindows', { until, openedBy, requests: [] });
+  return until;
+}
+
+export async function closeConnectWindow(ctx: MutationCtx): Promise<void> {
+  for await (const w of ctx.db.query('connectWindows')) await ctx.db.delete('connectWindows', w._id);
+}
+
+/** Whether an agent may start connecting now, for http.ts as its browser arrives. */
+export const connecting = internalQuery({
+  args: {},
+  returns: v.boolean(),
+  handler: async (ctx) => (await openWindow(ctx)) !== undefined,
+});
+
+/** One did, and this is its request: the window's from here on. */
+export const noteRequest = internalMutation({
+  args: { requestId: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { requestId }) => {
+    const w = await openWindow(ctx);
+    if (w && w.requests.length < REQUESTS_MAX) await ctx.db.patch('connectWindows', w._id, { requests: [...w.requests, requestId] });
+    return null;
+  },
+});
+
 // How many of a sign-in's connections one pass takes out: each has a token for every time it was refreshed.
 const DROP_AT_ONCE = 10;
 /**

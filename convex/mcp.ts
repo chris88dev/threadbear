@@ -22,9 +22,10 @@
 import { McpServer, tool, type McpUser, type ToolCtx } from '@convex-dev/mcp';
 import { ConvexError, v } from 'convex/values';
 import { components, internal } from './_generated/api';
-import { action, internalQuery, mutation, query, type ActionCtx, type MutationCtx, type QueryCtx } from './_generated/server';
+import type { Id } from './_generated/dataModel';
+import { action, internalMutation, internalQuery, mutation, query, type ActionCtx, type MutationCtx, type QueryCtx } from './_generated/server';
 import { checkPhoneToken } from './lib';
-import { agentsOff, type Who } from './outsideAgents';
+import { agentsOff, closeConnectWindow, openConnectWindow, openWindow, type Who } from './outsideAgents';
 import { dropOutsideEverywhere } from './sync';
 import { listTokens } from './tokens';
 import { placeList, READ, readResult, sentResult, startResult, threadList, WRITE } from './mcpThreads';
@@ -176,17 +177,22 @@ function whereBack(uri: string | undefined): { redirectHost?: string; redirectAp
 // What the /connect page shows before the owner decides: who is asking (the
 // name is the client's own claim, so the page says where it will be sent
 // back to as well), and what for. Null for a request that isn't there or is
-// more than ten minutes old; `off` while agents are switched off.
+// more than ten minutes old; `off` while agents are switched off; `closed` when
+// the user hasn't asked to connect one from Threadbear, or this one came before
+// they did (outsideAgents.ts openWindow). `until`: when that closes, for the
+// page, as a query doesn't run again just because time passes.
 export const authRequest = query({
   args: { token: v.string(), requestId: v.string() },
   returns: v.union(
     v.null(),
     v.object({ off: v.string() }),
+    v.object({ closed: v.literal(true) }),
     v.object({
       clientName: v.optional(v.string()),
       redirectHost: v.optional(v.string()),
       redirectApp: v.optional(v.string()),
       status: v.union(v.literal('pending'), v.literal('approved'), v.literal('denied')),
+      until: v.number(),
       scopes: v.array(v.object({ name: v.string(), description: v.string() })),
     }),
   ),
@@ -194,6 +200,8 @@ export const authRequest = query({
     await checkPhoneToken(ctx, token);
     const off = await agentsOff(ctx);
     if (off) return { off };
+    const w = await openWindow(ctx);
+    if (!w?.requests.includes(requestId)) return { closed: true as const };
     const r = await ctx.runQuery(components.mcp.oauth.getAuthRequest, { requestId });
     // A device-flow request can't exist while deviceFlow is off; if one
     // ever does, this page has no way to confirm its code, so it isn't shown.
@@ -203,10 +211,14 @@ export const authRequest = query({
       ...(r.clientName ? { clientName: agentName(r.clientName) } : {}),
       ...whereBack(r.redirectUri),
       status: r.status,
+      until: w.until,
       scopes: r.scopes.map((name) => ({ name, description: SCOPES[name as keyof typeof SCOPES] ?? name })),
     };
   },
 });
+
+// While an agent can start connecting: the address to give it, and until when.
+const connecting = v.object({ url: v.string(), until: v.number() });
 
 // McpServer.api's `authorize` makes the one-use code, records the decision
 // and builds the address that takes the browser back to the agent. It's the
@@ -228,14 +240,40 @@ componentAuthorize('');
 
 // The sign-in a new connection would act for, once it may have one: agents
 // switched on, and room for another.
+async function connectingSignIn(ctx: QueryCtx | MutationCtx, token: string): Promise<Id<'tokens'>> {
+  const { id } = await checkPhoneToken(ctx, token);
+  const off = await agentsOff(ctx);
+  if (off) throw new ConvexError({ kind: 'notAllowed', message: off });
+  if ((await ctx.runQuery(components.mcp.grants.list, { userId: id })).length >= CONNECTIONS_MAX) throw new ConvexError({ kind: 'tooMany', message: `${CONNECTIONS_MAX} agents are connected from this browser already. Disconnect one first.` });
+  return id;
+}
+
+// For an API key, which is made on the Connected agents page itself.
 export const mayConnect = internalQuery({
   args: { token: v.string() },
   returns: v.id('tokens'),
-  handler: async (ctx, { token }) => {
-    const { id } = await checkPhoneToken(ctx, token);
-    const off = await agentsOff(ctx);
-    if (off) throw new ConvexError({ kind: 'notAllowed', message: off });
-    if ((await ctx.runQuery(components.mcp.grants.list, { userId: id })).length >= CONNECTIONS_MAX) throw new ConvexError({ kind: 'tooMany', message: `${CONNECTIONS_MAX} agents are connected from this browser already. Disconnect one first.` });
+  handler: (ctx, { token }) => connectingSignIn(ctx, token),
+});
+
+// "Connect an agent" on that page: lets one start connecting for the next ten
+// minutes, and gives this server's address to put in it.
+export const openConnecting = mutation({
+  args: { token: v.string() },
+  returns: connecting,
+  handler: async (ctx, { token }) => ({ url: mcp.resource, until: await openConnectWindow(ctx, await connectingSignIn(ctx, token)) }),
+});
+
+// The same for Allow, which is only for a request that came since then, and
+// uses that up: checked and used in one go, so two can't both be allowed.
+export const useConnecting = internalMutation({
+  args: { token: v.string(), requestId: v.string() },
+  returns: v.id('tokens'),
+  handler: async (ctx, { token, requestId }) => {
+    const id = await connectingSignIn(ctx, token);
+    if (!(await openWindow(ctx))?.requests.includes(requestId)) throw new ConvexError({ kind: 'notAllowed', message: 'Nobody asked to connect an agent from Threadbear just now, so this one wasn’t let in. If you’re connecting one yourself, start from Connected agents in Threadbear.' });
+    // Not used up by one that can't be allowed any more.
+    if ((await ctx.runQuery(components.mcp.oauth.getAuthRequest, { requestId }))?.status !== 'pending') throw new ConvexError({ kind: 'notAllowed', message: 'That request has ended. Start connecting again from your agent.' });
+    await closeConnectWindow(ctx);
     return id;
   },
 });
@@ -246,7 +284,7 @@ export const authorize = action({
   args: { token: v.string(), requestId: v.string(), approve: v.boolean() },
   returns: v.object({ redirectUrl: v.string() }),
   handler: async (ctx, { token, requestId, approve }): Promise<{ redirectUrl: string }> => {
-    const tokenId: string = approve ? await ctx.runQuery(internal.mcp.mayConnect, { token }) : await ctx.runQuery(internal.mcpThreads.tokenId, { token });
+    const tokenId: string = approve ? await ctx.runMutation(internal.mcp.useConnecting, { token, requestId }) : await ctx.runQuery(internal.mcpThreads.tokenId, { token });
     const { redirectUrl } = await componentAuthorize(tokenId)(ctx, { requestId, approve });
     // Null only for a device-flow request, and deviceFlow is off.
     if (!redirectUrl) throw new ConvexError({ kind: 'invalid', message: 'This kind of connection request is not supported.' });
@@ -263,13 +301,14 @@ async function grantsOf(ctx: QueryCtx | MutationCtx) {
 }
 
 // The agents connected now and the API keys made, for the website's
-// Connected agents page, and this server's address to give an agent. Every
-// signed-in browser sees the connections any of them allowed. `off` while
-// agents are switched off: they're kept, and none of them works.
+// Connected agents page, and this server's address while an agent can start
+// connecting. Every signed-in browser sees the connections any of them
+// allowed. `off` while agents are switched off: they're kept, and none of them
+// works.
 export const connections = query({
   args: { token: v.string() },
   returns: v.object({
-    url: v.string(),
+    connecting: v.optional(connecting),
     off: v.optional(v.string()),
     connections: v.array(v.object({ id: v.string(), kind: v.union(v.literal('oauth'), v.literal('apiKey')), name: v.string(), scopes: v.array(v.string()), createdAt: v.number(), lastUsedAt: v.optional(v.number()) })),
   }),
@@ -277,8 +316,9 @@ export const connections = query({
     await checkPhoneToken(ctx, token);
     const off = await agentsOff(ctx);
     const grants = (await grantsOf(ctx)).filter((g) => !g.expired).sort((a, b) => b._creationTime - a._creationTime);
+    const w = off ? undefined : await openWindow(ctx);
     return {
-      url: mcp.resource,
+      ...(w ? { connecting: { url: mcp.resource, until: w.until } } : {}),
       ...(off ? { off } : {}),
       connections: grants.map((g) => ({ id: g._id, kind: g.kind, name: agentName(g.name), scopes: g.scopes, createdAt: g._creationTime, ...(g.lastUsedAt !== undefined ? { lastUsedAt: g.lastUsedAt } : {}) })),
     };

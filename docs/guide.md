@@ -4376,14 +4376,23 @@ wait for the reply, and start a new thread in a folder or project you already
 have threads in. It can't pick the new thread's model, login or access: that
 runs on Claude, as your new threads do.
 
-To connect one, open the website's gear menu and choose **Connected agents**.
-Copy the address there, which ends in `/mcp`, and add it to the agent: in
-claude.ai as a custom connector, in Claude Code with
-`claude mcp add --transport http threadbear <address>`. The agent then opens a
-Threadbear page in your browser. It shows what the agent calls itself, where
-allowing sends the connection, and what it asked to do. Nobody has checked that
-name, so press **Allow** only if you started connecting an agent yourself just
-then. The browser has to be signed in to the website first (Settings > Phone &
+To connect one:
+
+1. Open the website's gear menu, choose **Connected agents** and press **Connect
+   an agent**. That copies an address ending in `/mcp`, and lets one agent
+   connect in the next ten minutes.
+2. Add the address to the agent: in claude.ai as a custom connector, in Claude
+   Code with `claude mcp add --transport http threadbear <address>`.
+3. The agent opens a Threadbear page in your browser. It shows what the agent
+   calls itself, where allowing sends the connection, and what it asked to do.
+   Press **Allow**. Nobody has checked that name, so only do it for an agent
+   you're connecting yourself.
+
+If you see that page without having pressed **Connect an agent** first, there's
+nothing on it to allow: somebody may have sent you a link to connect an agent of
+theirs. If it was you, press the button, then connect again from the agent.
+
+The browser has to be signed in to the website first (Settings > Phone &
 browser > Open signed in, on the Mac). An app that opens the page in a browser
 of its own needs signing in there too.
 
