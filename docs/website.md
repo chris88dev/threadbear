@@ -145,7 +145,8 @@ Built 28 Oct 2026 (thread 66935d23).
   server"): Allow and Deny call `mcp:authorize` and send the browser back
   to the agent. Without a request it's Connected agents, from the gear
   menu: the server's address, each connection with Disconnect, and a form
-  that makes an API key.
+  that makes an API key. It's an experiment (`outsideAgents`): while it's off
+  both pages say so, and the menu's row reads "Connected agents (off)".
 - The Mac app's thread `...` menu has **Open on the web**. It takes the site
   from `runner.status`'s `sync.site` (configured in runner.json), falling
   back to `sync.url` (`.convex.cloud` → `.convex.site`), so

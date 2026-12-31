@@ -4364,46 +4364,59 @@ gets everything but those.
 ## Claude and other agents outside Threadbear
 <!-- slug: outside-agents -->
 
-Say you're in claude.ai on your phone and want to know how a thread on
-your Mac is getting on, or tell it to run the tests again. Claude can do
-that once it's connected to your Threadbear backend, which is also an MCP
-server. A connected agent has three tools: it lists your threads, reads a
-thread's messages, and sends a thread a message and waits for the reply.
+This is an experiment, off until you turn on **Agents outside Threadbear** in
+Settings > Advanced > Experiments, on your main computer. Each other computer
+has the same switch for its own threads.
 
-To connect one, open the website's gear menu and choose Connected agents
-(`/connect`). Copy the address there, which ends in `/mcp`, and add it to
-the agent: in claude.ai as a custom connector, in Claude Code with
-`claude mcp add --transport http threadbear <address>`. The agent opens a
-Threadbear page in your browser that names the agent, says where you'll be
-sent back to, and lists the access it asked for. Allow lets it in. The
-browser has to be signed in to the website first (Settings › Phone &
-browser › Open signed in on the Mac).
+Say you're in the Claude app on your phone and want to know how a thread on
+your Mac is getting on, or have it run the tests again. Claude can do that
+once it's connected to your Threadbear backend, which is also an MCP server.
+A connected agent can list your threads, read their messages, write in one and
+wait for the reply, and start a new thread in a folder or project you already
+have threads in. It can't pick the new thread's model, login or access: that
+runs on Claude, as your new threads do.
 
-Some apps open that page in a browser of their own, which isn't signed in.
-The page then gives you a link to open in the browser you use for the
-website. Press Allow there, and the app's page carries on by itself.
+To connect one, open the website's gear menu and choose **Connected agents**.
+Copy the address there, which ends in `/mcp`, and add it to the agent: in
+claude.ai as a custom connector, in Claude Code with
+`claude mcp add --transport http threadbear <address>`. The agent then opens a
+Threadbear page in your browser. It shows what the agent calls itself, where
+allowing sends the connection, and what it asked to do. Nobody has checked that
+name, so press **Allow** only if you started connecting an agent yourself just
+then. The browser has to be signed in to the website first (Settings > Phone &
+browser > Open signed in, on the Mac). An app that opens the page in a browser
+of its own needs signing in there too.
 
-An agent that takes a key instead of signing in gets one from the same
-page: name it, tick Read only if it should never send, and Make a key.
+An agent that takes a key instead of signing in gets one from the same page:
+name it, tick **Read only** if it should never write, and press **Make a key**.
 The key shows once, with the `claude mcp add` command that uses it.
 
-A message sent this way starts with the line `[Sent by an agent connected
-to Threadbear over MCP]`, so the thread's agent and anyone reading later
-can tell you didn't type it. The thread's agent acts on it with that
-thread's access to your Mac, as it would on a message from your phone. So
-connect only agents you'd trust to type into your threads, and give a
-read-only connection to one that only needs to look. An agent that reads a
-thread also reads whatever that thread quoted from the web, and text like
-that can try to talk it into sending a message.
+**What it sends is never taken as yours.** The message says which agent it came
+from, on the Mac, your phone and the website. From then on the thread works on
+no more than Auto, and asks you on a card before it sends, posts or reaches
+another thread, until you write there yourself or pick Full access. A thread it
+starts begins that way. This holds even with "Hold a thread after an email"
+off, which is about emails. It can't answer a question or an approval that's
+waiting for you, and a thread that's busy gets its message afterwards. A thread
+on Codex or Grok doesn't act on one: it's kept there and goes in with your next
+message, and the agent is told so.
 
-A connected agent sees the same copy of a thread your phone does: your
-messages and the agent's replies, with no tool output. If the thread's Mac
-is asleep, a sent message waits and goes when the Mac wakes.
+A connected agent sees what your phone does, your messages and the agent's
+replies with no tool output, and less of it. Threads in a private folder, in a
+project that has one, and archived ones are left out. It still reads whatever a
+thread says, and a thread it writes to can look at files on your Mac and tell it
+what's in them, so connect only agents you'd trust with that. Give a read-only
+key to one that only needs to look.
 
-The Connected agents page lists each connection and key with when it was
-last used. Disconnect stops it at once. A connection also stops when the
-browser you allowed it from is signed out in Settings › Phone & browser, or
-when that browser's sign-in runs out. Connect the agent again after that.
+If the thread's computer is asleep, a message waits and goes when it wakes.
+There are limits on how much each connection can send, start and read.
+
+Connected agents lists each connection and key with when it was last used.
+**Disconnect** stops it at once, and drops anything it sent that hasn't been
+picked up. Turning the experiment off does that for all of them, and keeps the
+list for when you turn it on again. A connection also ends when the browser you
+allowed it from is signed out in Settings > Phone & browser, or when that
+browser's sign-in runs out.
 
 ## Self-hosting your backend
 <!-- slug: self-hosting -->
