@@ -8,20 +8,21 @@
 // back to. Without a request it lists the connected agents and API keys
 // (mcp:connections), with Disconnect and a form that makes an API key.
 //
-// Those need a signed-in browser, since the functions take its token. An
-// app's own built-in browser isn't signed in, and the app's sign-in only
-// completes if that same browser is sent back to it. So signed out, a
-// request's page is ConnectSignedOut: it gives a link to open in a signed-in
-// browser, where Allow saves the way back (convex/mcpHandoff.ts) instead of
-// following it, and this page follows it when it appears.
-import { useEffect, useState, type ReactNode } from 'react';
+// Those need this browser signed in, since the functions take its token
+// (App.tsx shows the sign-in page otherwise). Only the browser the agent sent
+// here is ever sent back to it: a request allowed in one browser for another
+// could be a link somebody else sent.
+//
+// It's an experiment (convex/outsideAgents.ts): while it's off, both pages say
+// so in the backend's words, which name where the switch is.
+import { useState, type ReactNode } from 'react';
 import { useAction, useMutation, useQuery } from 'convex/react';
 import { ConvexError } from 'convex/values';
 import { api } from '../../convex/_generated/api';
 import { go } from './route';
 import { day } from './format';
 
-const SCOPE_WORDS: Record<string, string> = { 'threads:read': 'read', 'threads:write': 'send messages' };
+const SCOPE_WORDS: Record<string, string> = { 'threads:read': 'read', 'threads:write': 'send messages and start threads' };
 
 function Page({ children }: { children: ReactNode }) {
   return (
@@ -43,41 +44,22 @@ function problem(e: unknown): string {
 }
 
 /** The request a /connect address is about, if it names one. */
-export function connectRequestId(): string | null {
+function connectRequestId(): string | null {
   return new URLSearchParams(location.search).get('request');
-}
-
-// In the address ConnectSignedOut hands to the signed-in browser: Allow
-// there saves the way back for the browser that started, and stays put.
-const ELSEWHERE = 'elsewhere';
-
-export function ConnectSignedOut({ requestId }: { requestId: string }) {
-  const back = useQuery(api.mcpHandoff.ready, { requestId });
-  useEffect(() => {
-    if (back) window.location.assign(back);
-  }, [back]);
-  const link = `${location.origin}/connect?request=${encodeURIComponent(requestId)}&${ELSEWHERE}=1`;
-  return (
-    <Page>
-      <h1>Approve this in your own browser</h1>
-      {back ? (
-        <p>Approved. Going back…</p>
-      ) : (
-        <>
-          <p>This browser isn’t signed in to Threadbear, so it can’t approve the connection. Open this link in a browser that is, such as the one you use for the Threadbear website, and press Allow there.</p>
-          <Copyable text={link} what="the link" />
-          <p className="muted small">
-            <span className="spinner" /> Waiting. This page carries on by itself once you’ve allowed it. The link lasts ten minutes.
-          </p>
-        </>
-      )}
-    </Page>
-  );
 }
 
 export function ConnectPage({ token }: { token: string }) {
   const requestId = connectRequestId();
   return requestId ? <Consent token={token} requestId={requestId} /> : <Connections token={token} />;
+}
+
+function SwitchedOff({ children }: { children: ReactNode }) {
+  return (
+    <Page>
+      <h1>Agents outside Threadbear can’t connect</h1>
+      <p>{children}</p>
+    </Page>
+  );
 }
 
 function Consent({ token, requestId }: { token: string; requestId: string }) {
@@ -87,16 +69,6 @@ function Consent({ token, requestId }: { token: string; requestId: string }) {
   // disabled until then, and the page leaves for the agent when it lands.
   const [deciding, setDeciding] = useState<'allow' | 'deny' | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
-  const elsewhere = new URLSearchParams(location.search).has(ELSEWHERE);
-  // Decided here for a request another browser started: what was chosen.
-  const [handedBack, setHandedBack] = useState<'allowed' | 'denied' | null>(null);
-  if (handedBack)
-    return (
-      <Page>
-        <h1>{handedBack === 'allowed' ? 'Allowed' : 'Denied'}</h1>
-        <p className="muted">Go back to the app you were connecting. It carries on by itself.</p>
-      </Page>
-    );
   if (request === undefined)
     return (
       <Page>
@@ -104,6 +76,7 @@ function Consent({ token, requestId }: { token: string; requestId: string }) {
         <p>Loading…</p>
       </Page>
     );
+  if (request && 'off' in request) return <SwitchedOff>{request.off}</SwitchedOff>;
   if (request === null || request.status !== 'pending')
     return (
       <Page>
@@ -115,9 +88,8 @@ function Consent({ token, requestId }: { token: string; requestId: string }) {
     setDeciding(approve ? 'allow' : 'deny');
     setFailed(null);
     try {
-      const { redirectUrl } = await authorize({ token, requestId, approve, ...(elsewhere ? { elsewhere: true } : {}) });
-      if (redirectUrl) window.location.assign(redirectUrl);
-      else setHandedBack(approve ? 'allowed' : 'denied');
+      const { redirectUrl } = await authorize({ token, requestId, approve });
+      window.location.assign(redirectUrl);
     } catch (e) {
       setFailed(problem(e));
       setDeciding(null);
@@ -128,17 +100,17 @@ function Consent({ token, requestId }: { token: string; requestId: string }) {
     <Page>
       <h1>Connect an agent to Threadbear?</h1>
       <p>
-        <b>{request.clientName ?? 'An agent'}</b> is asking to:
+        An agent that calls itself <b>“{request.clientName ?? 'An agent'}”</b> is asking to:
       </p>
       <ul className="connect-scopes">
         {request.scopes.map((s) => (
           <li key={s.name}>{s.description}</li>
         ))}
       </ul>
-      {canSend ? <p className="muted small">A message it sends is acted on by that thread’s agent, with that thread’s access to your computer.</p> : null}
+      {canSend ? <p className="muted small">What it sends never counts as yours. A thread it writes in, or starts, works on Auto at most and asks you before it sends anything out, until you write there yourself.</p> : null}
       <p className="muted small">
-        The name is the agent’s own word for itself. {request.redirectHost ? <>Allowing sends you back to <b>{request.redirectHost}</b>. </> : null}
-        Only allow this if you started connecting an agent yourself just now.
+        Nobody has checked that name: any app can use any name. {request.redirectHost || request.redirectApp ? <>Allowing hands the connection to <b>{request.redirectHost ?? request.redirectApp}</b>{request.redirectApp ? ', an app on this device' : ''}. </> : null}
+        Only allow this if you started connecting an agent yourself just now, and that’s where it lives. If a link brought you here, press Deny.
       </p>
       {request.redirectHost && /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(request.redirectHost) ? <p className="muted small">That address is a program on the computer this browser is on, such as Claude Code in a terminal there.</p> : null}
       {failed ? <p className="connect-failed">{failed}</p> : null}
@@ -199,7 +171,12 @@ function Connections({ token }: { token: string }) {
   return (
     <Page>
       <h1>Connected agents</h1>
-      <p className="muted">Agents outside Threadbear, such as Claude, can list your threads, read them and send them messages through this address. Add it to the agent as a custom connector or MCP server, and it will bring you back here to allow it.</p>
+      {data.off ? (
+        <p className="connect-off">
+          <b>Off.</b> {data.off} {data.connections.length ? 'The ones below are kept, and none of them works until then.' : null}
+        </p>
+      ) : null}
+      <p className="muted">Agents outside Threadbear, such as Claude, can list your threads, read them, send them messages and start new ones through this address. Add it to the agent as a custom connector or MCP server, and it will bring you back here to allow it. Threads in private folders and archived ones are left out.</p>
       <Copyable text={data.url} what="the address" />
       {data.connections.length ? (
         <ul className="connect-list">
@@ -232,10 +209,10 @@ function Connections({ token }: { token: string }) {
         }}
       >
         <input value={name} maxLength={100} placeholder="What it’s for, e.g. Claude Code on my laptop" title="A name for this key, shown in the list above" aria-label="A name for this key" onChange={(e) => setName(e.target.value)} />
-        <label title="A key that can list and read threads but not send them messages">
+        <label title="A key that can list and read threads but not write in them or start any">
           <input type="checkbox" checked={readOnly} onChange={(e) => setReadOnly(e.target.checked)} /> Read only
         </label>
-        <button className="btn" disabled={making} title="Make a new API key">
+        <button className="btn" disabled={making || !!data.off} title={data.off ? 'Agents outside Threadbear are switched off' : 'Make a new API key'}>
           {making ? <span className="spinner" /> : null}
           Make a key
         </button>

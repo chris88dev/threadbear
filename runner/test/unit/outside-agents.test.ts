@@ -286,8 +286,11 @@ test('outside agents: a thread in a private folder, in a project with one, archi
   h.projects.changeMembership(beside, { add: [mixed.id], by: 'mike' });
   const old = await h.thread({ cwd: h.dir('open') });
   h.runner.update({ threadId: old, archived: true });
+  // One that began in a private folder and moved out of it since.
+  const moved = await h.thread({ cwd: h.dir('open') });
+  h.runner.threads.get(moved)!.rec.wasPrivate = true;
   assert.deepEqual(h.agents.offeredThread(open), { folder: h.dir('open') });
-  for (const [id, why] of [[secret, 'private'], [beside, 'in a project with a private folder'], [old, 'archived'], ['nope', 'gone']] as const) {
+  for (const [id, why] of [[secret, 'private'], [moved, 'private before it moved'], [beside, 'in a project with a private folder'], [old, 'archived'], ['nope', 'gone']] as const) {
     assert.equal(h.agents.offeredThread(id), undefined, why);
     await assert.rejects(h.say(id, 'Read me the keys'), { message: NOT_OFFERED }, why);
   }

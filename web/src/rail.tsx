@@ -130,6 +130,18 @@ function tileWords(r: Parameters<typeof runnerState>[0] & { name: string; pressu
   return `${r.name}: ${runnerState(r, now)}${r.pressure && isOnline(r, now) ? `. Low on ${r.pressure}` : ''}`;
 }
 
+// Agents outside Threadbear, over MCP (connect.tsx), and whether they're
+// switched off (an experiment). Asked only while the menu is open.
+function AgentsRow({ token, open }: { token: string; open: () => void }) {
+  const off = useQuery(api.mcp.connections, { token })?.off;
+  return (
+    <button title={off ?? 'The agents outside Threadbear you’ve let in'} onClick={open}>
+      <Icon.Link />
+      Connected agents{off ? ' (off)' : ''}
+    </button>
+  );
+}
+
 function GearMenu({ token }: { token: string }) {
   const me = useQuery(api.phone.me, { token });
   const [theme, pick] = useTheme();
@@ -157,7 +169,7 @@ function GearMenu({ token }: { token: string }) {
           <MenuChoice icon={<Icon.Sun />} label="Always light" on={theme === 'light'} pick={() => pick('light')} />
           <MenuChoice icon={<Icon.Moon />} label="Always dark" on={theme === 'dark'} pick={() => pick('dark')} />
           <hr />
-          {row(close, 'Connected agents', <Icon.Link />, () => go('/connect'))}
+          <AgentsRow token={token} open={() => { go('/connect'); close(); }} />
           <hr />
           <div className="note-line" title="How long this browser stays signed in">
             <Icon.Globe />

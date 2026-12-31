@@ -13,7 +13,7 @@ import { stateFor, tidied } from './cloudTidy';
 import { command as commandMachine, queued } from './machines';
 import { mailReply, messageButton, noteCard, projectTask, taskActivityItem, taskActivityPage, runnerDefaults, taskBadgeValidator, taskBadgesValidator, agentFinishedValidator, threadFields, usagePool, userPrefsPatch, userPrefsSnapshot, views } from './schema';
 import { FRAME_GUARD } from './artifactPage';
-import { checkPhoneToken, hasLiveKey, pageLimit, readRunnerOrder, readStarredModels, readUserPrefs, runnerStatsRows, saveRunnerOrder, saveStarredModels, saveUserPrefs, sha256, watchRunnersFor } from './lib';
+import { checkPhoneToken, hasLiveKey, mainOwnerRunner, ONLINE_MS, pageLimit, readRunnerOrder, readStarredModels, readUserPrefs, runnerStatsRows, saveRunnerOrder, saveStarredModels, saveUserPrefs, sha256, watchRunnersFor } from './lib';
 import { API_VERSION } from './version';
 import { carryOnArg } from './relay';
 import { pushOff } from './pushHealth';
@@ -38,9 +38,6 @@ import {
   resolveArtifactAccessRequest as settleArtifactAccessRequest,
 } from './artifacts';
 
-// A runner not heard from for this long is offline, and a command with no
-// runnerId goes to the main one still online (mainRunner).
-const ONLINE_MS = 3 * 60_000;
 const DEN_LIMIT = 100;
 const MAX_COMMAND_IMAGES = 6;
 // A phone video compressed over 10 MB splits into at most this many chunks
@@ -1147,7 +1144,7 @@ export const DEVICE_LIMITS = {
 } as const;
 
 type WindowLimit = { readonly max: number; readonly windowMs: number };
-type CountedLimit = { key: string; max: number; windowMs: number };
+export type CountedLimit = { key: string; max: number; windowMs: number };
 function limitKeys(name: string, tokenId: Id<'tokens'> | null, spec: { signIn?: readonly WindowLimit[]; everyone: readonly WindowLimit[] }): CountedLimit[] {
   return [
     ...(tokenId ? (spec.signIn ?? []).map((l) => ({ key: `${name}:signIn:${l.windowMs}:${tokenId}`, max: l.max, windowMs: l.windowMs })) : []),
@@ -1159,11 +1156,11 @@ const taskAddLimits = (tokenId: Id<'tokens'>) => limitKeys('task', tokenId, TASK
 // Throws `rateLimited` ("<what> for now. Try again in N minutes.") past any of
 // these limits; reads only their counters. countLimits counts one, once the
 // thing has been done, in the same transaction.
-async function withinLimits(ctx: MutationCtx, limits: CountedLimit[], what: string): Promise<void> {
+export async function withinLimits(ctx: MutationCtx, limits: CountedLimit[], what: string): Promise<void> {
   const room = await ctx.runMutation(components.artifactData.lib.checkWrite, { limits });
   if (!room.ok) throw new ConvexError({ kind: 'rateLimited', message: `${what} for now. Try again in ${waitText(room.retryAfterMs)}.` });
 }
-async function countLimits(ctx: MutationCtx, limits: CountedLimit[]): Promise<void> {
+export async function countLimits(ctx: MutationCtx, limits: CountedLimit[]): Promise<void> {
   await ctx.runMutation(components.artifactData.lib.countWrite, { limits });
 }
 
@@ -2211,20 +2208,6 @@ async function mainRunner(ctx: QueryCtx): Promise<string> {
   return (await mainOwnerRunner(ctx, all, true)) ?? 'any';
 }
 
-// The main Mac among these runners: heartbeating with the owner key, with
-// no live key of its own (lib.ts hasLiveKey: whatever its last heartbeat
-// said, a runner with a key isn't the main Mac), the most threads first.
-// Only online ones when `onlineOnly`, as a new thread needs; the phone's
-// list (orderedRunners) puts it first asleep too.
-async function mainOwnerRunner(ctx: QueryCtx, runners: Doc<'runners'>[], onlineOnly: boolean): Promise<string | undefined> {
-  let best: Doc<'runners'> | undefined;
-  for (const r of runners) {
-    if (!r.byOwner || (onlineOnly && (r.draining || Date.now() - r.lastSeenAt > ONLINE_MS)) || (await hasLiveKey(ctx, r.runnerId))) continue;
-    if (!best || r.threadCount > best.threadCount || (r.threadCount === best.threadCount && r.lastSeenAt > best.lastSeenAt)) best = r;
-  }
-  return best?.runnerId;
-}
-
 // Older messages: the owning runner writes up to 50 text messages before
 // `beforeSeq` as paged rows (phone:thread then returns them too; they go
 // after a day). The row's `earliestSeq` says whether there are any.
@@ -2511,7 +2494,7 @@ async function knownRunner(ctx: QueryCtx, runnerId: string): Promise<string> {
 // issuerTokenId so only that token can take it back (cancel), and so its
 // runner runs it only while that token is still good (commandSender.ts senderGone).
 // Each counts against SEND_LIMITS, checked before anything else here.
-export async function queue(ctx: MutationCtx, issuer: Id<'tokens'>, runnerId: string, kind: 'send' | 'respond' | 'update' | 'create' | 'page' | 'share' | 'schedule' | 'picture' | 'press' | 'slashCommands' | 'interrupt' | 'designReviews' | 'respondReview' | 'parseView' | 'prStates' | 'askTask', threadId: string | undefined, args: Record<string, unknown>, startKey?: string) {
+export async function queue(ctx: MutationCtx, issuer: Id<'tokens'>, runnerId: string, kind: 'send' | 'respond' | 'update' | 'create' | 'page' | 'share' | 'schedule' | 'picture' | 'press' | 'slashCommands' | 'interrupt' | 'designReviews' | 'respondReview' | 'parseView' | 'prStates' | 'askTask' | 'outside', threadId: string | undefined, args: Record<string, unknown>, startKey?: string) {
   const limits = limitKeys('send', issuer, SEND_LIMITS);
   await withinLimits(ctx, limits, 'Too many sent');
   let n = 0;

@@ -1,43 +1,70 @@
-// What the MCP server's tools (mcp.ts) do to threads: list_threads calls
-// `list`, read_thread calls `read`, and send_message calls `send` and then
-// polls `sent`. All internal, so only mcp.ts reaches them, after the MCP
-// component has checked the caller's token and scope. Each takes `tokenId`,
-// the browser sign-in that allowed the connection (mcp.ts, "Who a connection
-// acts for"), and refuses once that sign-in is revoked or has expired. They read and write
-// what the phone's API does (phone.ts): the mirror's thread and message rows,
-// and a `send` row in `commands` for the thread's runner to apply.
+// What the MCP server's tools (mcp.ts) do to threads. All internal, so only
+// mcp.ts reaches them, after the MCP component has checked the caller's token
+// and its scope. Each takes who is asking (`tokenId`, the browser sign-in that
+// allowed the connection, and `connectionId`) and asks outsideAgents.ts first,
+// every time: agents switched on, and both still good.
+//
+// A thread is there for them only while its own runner says so (`offered` on
+// its row), so one in a private folder is as good as not there. What they read
+// is what a phone is sent (phone.ts stripThread and messagePage), and what they
+// write goes to the runner as an `outside` command, which it holds as it does
+// an email's (docs/protocol/outside.md, "Agents connected over MCP"): never as
+// the user's own `send`.
 //
 // Results are shaped for a model to read: few fields, snake_case, and a cap
 // on how much text one call returns.
 import { ConvexError, v } from 'convex/values';
-import { internalMutation, internalQuery, type QueryCtx } from './_generated/server';
+import { internalMutation, internalQuery, type MutationCtx, type QueryCtx } from './_generated/server';
 import type { Doc, Id } from './_generated/dataModel';
-import { checkPhoneToken, pageLimit } from './lib';
-import { messagePage, projectOwners, queue, stripThread } from './phone';
+import { checkPhoneToken, pageLimit, sha256 } from './lib';
+import { mainRow, requireConnection, runnerOff, runnerRow, whoArgs } from './outsideAgents';
+import { countLimits, messagePage, projectOwners, queue, stripThread, withinLimits, type CountedLimit } from './phone';
+import { AGENT_TEXT_MAX, AGENT_TITLE_MAX, connectedHeader, OUTSIDE_COMMAND, type AgentMessage, type AgentPlace } from '../runner/src/connected-agent';
 
-// The tools' names for the mirror's three views (schema.ts `views`).
-const LISTS = { inbox: 'inbox', hibernating: 'hibernating', archived: 'den' } as const;
+export const READ = 'threads:read';
+export const WRITE = 'threads:write';
+
+// The tools' names for the lists they can see (schema.ts `views`). Archived
+// threads aren't on offer.
+const LISTS = { inbox: 'inbox', hibernating: 'hibernating' } as const;
 type ListName = keyof typeof LISTS;
-const listName = v.union(v.literal('inbox'), v.literal('hibernating'), v.literal('archived'));
+const listName = v.union(v.literal('inbox'), v.literal('hibernating'));
 
 const LIST_DEFAULT = 20;
-const LIST_MAX = 100;
-// How many of a list's rows a search reads before it stops and says there
-// may be more: a query has a read limit, and thread rows run to a few KB.
-const LIST_SCAN = 1000;
+const LIST_MAX = 50;
+// How many of a list's rows one call reads before it stops: a query has a
+// read limit, and thread rows run to a few KB.
+const LIST_SCAN = 600;
+const QUERY_MAX = 200;
 const READ_DEFAULT = 10;
 const READ_MAX = 50;
 // The most message text one read_thread or send_message answer carries. A
 // mirrored message is up to 8,000 characters, so READ_MAX of them would be
 // 400,000: more than a model should be handed in one tool result.
 const TEXT_BUDGET = 60_000;
-const SEND_MAX = 20_000;
+const LINE_MAX = 500;
 
-// The first line of every message send_message delivers. The runner applies
-// it as it does a message from the phone, so without this line the thread's
-// agent, and anyone reading the transcript later, would take it for words
-// the user typed.
-export const MCP_PREFIX = '[Sent by an agent connected to Threadbear over MCP]';
+// What one connection may do, and all of them together, in fixed windows
+// (phone.ts withinLimits). Its messages count against its sign-in's own
+// limits as well (phone.ts SEND_LIMITS).
+const MINUTE = 60_000;
+const DAY = 24 * 60 * MINUTE;
+export const AGENT_LIMITS = {
+  calls: { one: [{ max: 60, windowMs: MINUTE }, { max: 1000, windowMs: 60 * MINUTE }], all: [{ max: 300, windowMs: MINUTE }] },
+  sends: { one: [{ max: 20, windowMs: 10 * MINUTE }, { max: 100, windowMs: DAY }], all: [{ max: 60, windowMs: 10 * MINUTE }, { max: 300, windowMs: DAY }] },
+  starts: { one: [{ max: 10, windowMs: 60 * MINUTE }, { max: 30, windowMs: DAY }], all: [{ max: 60, windowMs: DAY }] },
+} as const;
+// And how many of their messages may wait for one runner. A Mac asleep for a
+// night still has room for the user's own (phone.ts WAITING_PER_RUNNER).
+export const AGENTS_WAITING_MAX = 20;
+
+function limitsOf(what: keyof typeof AGENT_LIMITS, connectionId: string): CountedLimit[] {
+  const { one, all } = AGENT_LIMITS[what];
+  return [
+    ...one.map((l) => ({ key: `mcp:${what}:${connectionId}:${l.windowMs}`, max: l.max, windowMs: l.windowMs })),
+    ...all.map((l) => ({ key: `mcp:${what}:everyone:${l.windowMs}`, max: l.max, windowMs: l.windowMs })),
+  ];
+}
 
 const threadSummary = v.object({
   id: v.string(),
@@ -46,6 +73,8 @@ const threadSummary = v.object({
   // The runner's word for it: running, starting, idle, waiting (for an
   // approval or answer), error or stopped.
   status: v.string(),
+  // Whose model it runs on: claude, codex or grok. Only Claude acts on what comes from here.
+  runs_on: v.string(),
   needs_you: v.boolean(),
   unread: v.boolean(),
   folder: v.string(),
@@ -66,25 +95,31 @@ const threadMessage = v.object({
   final_reply: v.optional(v.boolean()),
 });
 
-async function summaryOf(doc: Doc<'threads'>, owners: ReturnType<typeof projectOwners>) {
-  // stripThread first, so a thread shows here exactly the fields and
-  // projects the phone is allowed to see.
-  const t = await stripThread(doc, owners);
+const line = (s: string) => (s.length > LINE_MAX ? `${s.slice(0, LINE_MAX)}…` : s);
+
+function threadUrl(threadId: string): { url?: string } {
   const site = process.env.CONVEX_SITE_URL;
-  const list = (Object.keys(LISTS) as ListName[]).find((name) => LISTS[name] === t.view) ?? 'inbox';
+  return site ? { url: `${site}/t/${encodeURIComponent(threadId)}` } : {};
+}
+
+// What the row says once it's stripped to what a phone is sent, projects included.
+type Shown = Awaited<ReturnType<typeof stripThread>>;
+
+function summaryOf(t: Shown) {
   return {
     id: t.threadId,
-    title: t.title,
-    list,
+    title: line(t.title),
+    list: (Object.keys(LISTS) as ListName[]).find((name) => LISTS[name] === t.view) ?? 'inbox',
     status: t.status,
+    runs_on: t.provider,
     needs_you: t.needsYou,
     unread: t.unread,
     folder: t.cwd,
     last_activity_at: t.lastActivityAt,
-    ...(t.preview ? { preview: t.preview } : {}),
-    ...(t.asked ? { last_asked: t.asked } : {}),
+    ...(t.preview ? { preview: line(t.preview) } : {}),
+    ...(t.asked ? { last_asked: line(t.asked) } : {}),
     ...(t.projects?.length ? { projects: t.projects.map((p) => p.title) } : {}),
-    ...(site ? { url: `${site}/t/${encodeURIComponent(t.threadId)}` } : {}),
+    ...threadUrl(t.threadId),
   };
 }
 
@@ -96,27 +131,48 @@ export const tokenId = internalQuery({
   handler: async (ctx, { token }) => (await checkPhoneToken(ctx, token)).id,
 });
 
-// The sign-in a connection was allowed with, while it is still good. A
-// connection outlives nothing: revoking that browser in Settings, or its
-// token expiring, stops the connection's tools here.
-async function liveToken(ctx: QueryCtx, tokenId: string): Promise<Id<'tokens'>> {
-  const id = ctx.db.normalizeId('tokens', tokenId);
-  const row = id ? await ctx.db.get('tokens', id) : null;
-  if (!row || row.revokedAt || row.expiresAt < Date.now()) throw new ConvexError("The Threadbear sign-in this connection was allowed with has ended. Connect again from the Threadbear website's Connected agents page.");
-  return row._id;
+// Every tool call's first step: whether this connection may make it at all,
+// counted against how many it may make.
+export const admit = internalMutation({
+  args: { ...whoArgs, scope: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { scope, ...who }) => {
+    await requireConnection(ctx, who, scope);
+    const limits = limitsOf('calls', who.connectionId);
+    await withinLimits(ctx, limits, 'Too many calls from this connection');
+    await countLimits(ctx, limits);
+    return null;
+  },
+});
+
+// The runners whose threads are on offer: a heartbeat that says on.
+function offering(ctx: QueryCtx): (t: Doc<'threads'>) => Promise<boolean> {
+  const rows = new Map<string, Promise<boolean>>();
+  return (t) => {
+    if (!t.offered || t.archivedAt || t.view === 'den') return Promise.resolve(false);
+    let on = rows.get(t.runnerId);
+    if (!on) rows.set(t.runnerId, (on = runnerRow(ctx, t.runnerId).then((r) => runnerOff(r) === undefined)));
+    return on;
+  };
 }
 
-async function threadById(ctx: QueryCtx, threadId: string): Promise<Doc<'threads'>> {
+// A thread these agents may reach. One they may not is answered as one that
+// isn't there, whichever it is; only a whole computer that's off or behind is said.
+async function threadOnOffer(ctx: QueryCtx | MutationCtx, threadId: string): Promise<Doc<'threads'>> {
   const t = await ctx.db
     .query('threads')
     .withIndex('by_threadId', (q) => q.eq('threadId', threadId))
     .unique();
-  if (!t) throw new ConvexError(`No thread with id "${threadId.slice(0, 80)}". Call list_threads to get thread ids.`);
-  return t;
+  if (t) {
+    const why = runnerOff(await runnerRow(ctx, t.runnerId));
+    if (why) throw new ConvexError(why);
+    if (await offering(ctx)(t)) return t;
+  }
+  throw new ConvexError(`No thread with id "${threadId.slice(0, 80)}" that agents outside Threadbear can reach. Call list_threads to get thread ids.`);
 }
 
-// The words a search looks through: what the row shows, and the librarian's keywords.
-const searchable = (t: Doc<'threads'>) => [t.title, t.preview, t.asked ?? '', t.keywords ?? '', t.cwd].join('\n').toLowerCase();
+// The words a search looks through: only what's shown.
+const searchable = (t: Shown) => [t.title, t.preview, t.asked ?? '', t.cwd, ...(t.projects ?? []).map((p) => p.title)].join('\n').toLowerCase();
 
 // The tools' results, which mcp.ts also gives the MCP component as each
 // tool's `returns`: it publishes them as the tool's output schema and refuses
@@ -124,28 +180,31 @@ const searchable = (t: Doc<'threads'>) => [t.title, t.preview, t.asked ?? '', t.
 export const threadList = v.object({ threads: v.array(threadSummary), more: v.boolean() });
 
 export const list = internalQuery({
-  args: { tokenId: v.string(), list: v.optional(listName), query: v.optional(v.string()), limit: v.optional(v.number()) },
+  args: { ...whoArgs, list: v.optional(listName), query: v.optional(v.string()), limit: v.optional(v.number()) },
   returns: threadList,
   handler: async (ctx, args) => {
-    await liveToken(ctx, args.tokenId);
+    await requireConnection(ctx, args, READ);
     const want = pageLimit(args.limit, LIST_DEFAULT, LIST_MAX);
-    const words = args.query?.trim().toLowerCase();
+    const words = args.query?.trim().slice(0, QUERY_MAX).toLowerCase();
     const view = LISTS[args.list ?? 'inbox'];
     const owners = projectOwners(ctx);
+    const on = offering(ctx);
     const threads = [];
     let read = 0;
     let more = false;
-    for await (const t of ctx.db.query('threads').withIndex('by_view_activity', (q) => q.eq('view', view)).order('desc')) {
+    for await (const doc of ctx.db.query('threads').withIndex('by_view_activity', (q) => q.eq('view', view)).order('desc')) {
       if (++read > LIST_SCAN) {
         more = true;
         break;
       }
+      if (!(await on(doc))) continue;
+      const t = await stripThread(doc, owners);
       if (words && !searchable(t).includes(words)) continue;
       if (threads.length >= want) {
         more = true;
         break;
       }
-      threads.push(await summaryOf(t, owners));
+      threads.push(summaryOf(t));
     }
     return { threads, more };
   },
@@ -157,7 +216,7 @@ function withinBudget<T extends { text: string }>(rows: T[]): { kept: T[]; cut: 
   let chars = 0;
   let from = rows.length;
   while (from > 0 && (from === rows.length || chars + rows[from - 1]!.text.length <= TEXT_BUDGET)) chars += rows[--from]!.text.length;
-  return { kept: rows.slice(from), cut: from > 0 };
+  return { kept: rows.slice(from).map((r) => (r.text.length > TEXT_BUDGET ? { ...r, text: `${r.text.slice(0, TEXT_BUDGET)}…` } : r)), cut: from > 0 };
 }
 
 type TextRow = { seq: number; role: 'user' | 'assistant'; text: string; at: string; final_reply?: boolean };
@@ -183,43 +242,125 @@ export const readResult = v.object({
 });
 
 export const read = internalQuery({
-  args: { tokenId: v.string(), threadId: v.string(), limit: v.optional(v.number()), beforeSeq: v.optional(v.number()) },
+  args: { ...whoArgs, threadId: v.string(), limit: v.optional(v.number()), beforeSeq: v.optional(v.number()) },
   returns: readResult,
-  handler: async (ctx, { tokenId, threadId, limit, beforeSeq }) => {
-    await liveToken(ctx, tokenId);
-    const t = await threadById(ctx, threadId);
+  handler: async (ctx, { threadId, limit, beforeSeq, ...who }) => {
+    await requireConnection(ctx, who, READ);
+    const t = await stripThread(await threadOnOffer(ctx, threadId), projectOwners(ctx));
     if (beforeSeq !== undefined && !Number.isFinite(beforeSeq)) throw new ConvexError('before_seq must be a number.');
     const { rows, hasMore } = await textRows(ctx, threadId, pageLimit(limit, READ_DEFAULT, READ_MAX), beforeSeq);
     const { kept, cut } = withinBudget(rows);
-    const questions = (t.asks ?? []).filter((a) => !a.ticked).map((a) => ({ question: a.action, ...(a.options?.length ? { options: a.options } : {}) }));
+    const questions = (t.asks ?? []).filter((a) => !a.ticked).map((a) => ({ question: line(a.action), ...(a.options?.length ? { options: a.options.map(line) } : {}) }));
     return {
-      thread: { ...(await summaryOf(t, projectOwners(ctx))), ...(questions.length ? { questions } : {}) },
+      thread: { ...summaryOf(t), ...(questions.length ? { questions } : {}) },
       messages: kept,
       has_more: hasMore || cut,
     };
   },
 });
 
+// Folders and projects a new thread can go in: the ones threads on offer are
+// in. An id is a hash of the runner and the folder or project, so one made up,
+// or for a folder that isn't on this list, is never found.
+type Place = { id: string; kind: 'folder' | 'project'; name: string; path?: string; computer: string; runnerId: string; at: AgentPlace };
+
+async function placesOf(ctx: QueryCtx | MutationCtx): Promise<Place[]> {
+  const owners = projectOwners(ctx);
+  const on = offering(ctx);
+  const seen = new Map<string, Place>();
+  const names = new Map<string, string>();
+  const computer = async (runnerId: string) => {
+    if (!names.has(runnerId)) names.set(runnerId, (await runnerRow(ctx, runnerId))?.name ?? 'A computer');
+    return names.get(runnerId)!;
+  };
+  for (const view of Object.values(LISTS)) {
+    for (const doc of await ctx.db.query('threads').withIndex('by_view_activity', (q) => q.eq('view', view)).order('desc').take(LIST_SCAN / 2)) {
+      if (!doc.offered || !(await on(doc))) continue;
+      const { folder } = doc.offered;
+      const key = `folder\n${doc.runnerId}\n${folder}`;
+      const had = seen.get(key);
+      // The whole path only if a thread's own row shows it: a folder can be the
+      // repo behind a worktree, which no phone is told.
+      const path = folder === doc.cwd ? { path: folder } : {};
+      if (had) Object.assign(had, path);
+      else seen.set(key, { id: `folder_${(await sha256(key)).slice(0, 24)}`, kind: 'folder', name: folder.split(/[\\/]/).filter(Boolean).pop() ?? folder, ...path, computer: await computer(doc.runnerId), runnerId: doc.runnerId, at: { folder } });
+      for (const p of (await stripThread(doc, owners)).projects ?? []) {
+        const its = `project\n${doc.runnerId}\n${p.id}`;
+        if (!seen.has(its)) seen.set(its, { id: `project_${(await sha256(its)).slice(0, 24)}`, kind: 'project', name: line(p.title), computer: await computer(doc.runnerId), runnerId: doc.runnerId, at: { projectId: p.id } });
+      }
+    }
+  }
+  return [...seen.values()];
+}
+
+export const placeList = v.object({
+  places: v.array(v.object({ id: v.string(), kind: v.union(v.literal('folder'), v.literal('project')), name: v.string(), path: v.optional(v.string()), computer: v.string() })),
+});
+
+export const places = internalQuery({
+  args: whoArgs,
+  returns: placeList,
+  handler: async (ctx, who) => {
+    await requireConnection(ctx, who, READ);
+    return { places: (await placesOf(ctx)).slice(0, 200).map(({ runnerId: _r, at: _a, ...p }) => p) };
+  },
+});
+
+function messageText(raw: string): string {
+  const text = raw.trim();
+  if (!text) throw new ConvexError('The message is empty: say what to tell the thread.');
+  if (text.length > AGENT_TEXT_MAX) throw new ConvexError(`The message is too long: at most ${AGENT_TEXT_MAX.toLocaleString('en-US')} characters.`);
+  return text;
+}
+
+// The one way anything from these agents reaches a runner. `issuer` is the
+// sign-in's, so it stops with that too (commandSender.ts).
+async function queueOutside(ctx: MutationCtx, issuer: Id<'tokens'>, runnerId: string, threadId: string | undefined, message: AgentMessage, what: 'sends' | 'starts'): Promise<Id<'commands'>> {
+  const limits = limitsOf(what, message.agent.id);
+  await withinLimits(ctx, limits, what === 'sends' ? 'Too many messages from this connection' : 'Too many threads started from outside Threadbear');
+  let waiting = 0;
+  for await (const c of ctx.db.query('commands').withIndex('by_runner_state', (q) => q.eq('runnerId', runnerId).eq('state', 'pending'))) {
+    if (c.kind === OUTSIDE_COMMAND && ++waiting >= AGENTS_WAITING_MAX) throw new ConvexError("Too much from outside Threadbear is waiting for that computer already. It's delivered when that computer next wakes.");
+  }
+  const commandId = await queue(ctx, issuer, runnerId, OUTSIDE_COMMAND, threadId, message);
+  await countLimits(ctx, limits);
+  return commandId;
+}
+
 export const send = internalMutation({
-  args: { tokenId: v.string(), threadId: v.string(), text: v.string() },
+  args: { ...whoArgs, threadId: v.string(), text: v.string() },
   // afterSeq: the thread's newest message when this was queued, so `sent`
   // can tell what the thread said afterwards.
   returns: v.object({ commandId: v.id('commands'), afterSeq: v.number() }),
-  handler: async (ctx, args) => {
-    // The command's issuer (phone.ts queue): it counts against that sign-in's
-    // send limits, and its runner runs it only while the sign-in is good.
-    const issuer = await liveToken(ctx, args.tokenId);
-    const t = await threadById(ctx, args.threadId);
-    const text = args.text.trim();
-    if (!text) throw new ConvexError('text is empty: say what to tell the thread.');
-    if (text.length > SEND_MAX) throw new ConvexError('text is too long: at most 20,000 characters.');
+  handler: async (ctx, { threadId, text, ...who }) => {
+    const { signIn, agent } = await requireConnection(ctx, who, WRITE);
+    const t = await threadOnOffer(ctx, threadId);
     const newest = await ctx.db
       .query('messages')
-      .withIndex('by_thread_seq', (q) => q.eq('threadId', args.threadId))
+      .withIndex('by_thread_seq', (q) => q.eq('threadId', threadId))
       .order('desc')
       .first();
-    const commandId = await queue(ctx, issuer, t.runnerId, 'send', args.threadId, { text: `${MCP_PREFIX}\n\n${text}` });
+    const commandId = await queueOutside(ctx, signIn, t.runnerId, threadId, { agent, text: messageText(text) }, 'sends');
     return { commandId, afterSeq: newest?.seq ?? 0 };
+  },
+});
+
+const NOT_A_PLACE = "That isn't a place a thread can be started in. Call list_places to get place ids.";
+
+export const start = internalMutation({
+  args: { ...whoArgs, text: v.string(), title: v.optional(v.string()), placeId: v.optional(v.string()) },
+  returns: v.object({ commandId: v.id('commands') }),
+  handler: async (ctx, { text, title, placeId, ...who }) => {
+    const { signIn, agent } = await requireConnection(ctx, who, WRITE);
+    const words = messageText(text);
+    if (title !== undefined && title.length > AGENT_TITLE_MAX) throw new ConvexError(`The title is too long: at most ${AGENT_TITLE_MAX} characters.`);
+    const place = placeId === undefined ? undefined : (await placesOf(ctx)).find((p) => p.id === placeId);
+    if (placeId !== undefined && !place) throw new ConvexError(NOT_A_PLACE);
+    // Left out, it's the main Mac's, in the folder its new threads start in.
+    const runner = place ? await runnerRow(ctx, place.runnerId) : await mainRow(ctx);
+    const why = runnerOff(runner);
+    if (!runner || why) throw new ConvexError(why ?? NOT_A_PLACE);
+    return { commandId: await queueOutside(ctx, signIn, runner.runnerId, undefined, { agent, text: words, ...(title?.trim() ? { title: title.trim() } : {}), ...(place ? { place: place.at } : {}) }, 'starts') };
   },
 });
 
@@ -227,13 +368,34 @@ export const send = internalMutation({
 const SENT_ROWS = 30;
 const BUSY = new Set(['running', 'starting']);
 
-// Where a send_message has got to. `delivery` is the command's: pending
-// until the thread's runner has applied it (a Mac that is asleep takes it
-// when it wakes), then delivered, or failed with the runner's reason.
+const KEPT_NOTE = "It wasn't acted on. This thread doesn't run on Claude, and only Claude acts on a message from outside Threadbear, so it's kept in the thread and goes in with the next message the user writes there.";
+const QUEUED_NOTE = "The thread was busy, so its agent gets this once it's done with what it's doing.";
+const ASLEEP_NOTE = "The thread's computer hasn't taken it yet, most likely as it's asleep. It's delivered when that computer wakes. Don't send it again.";
+
+const delivery = v.union(v.literal('pending'), v.literal('delivered'), v.literal('kept'), v.literal('failed'));
+type Delivery = typeof delivery.type;
+
+// Where a command of theirs has got to, with what to say about it. The
+// runner's answer is `{ state }` (runner/src/outside-agents.ts, OutsideAnswer).
+function deliveryOf(c: Doc<'commands'> | null): { delivery: Delivery; note?: string } {
+  if (!c) return { delivery: 'delivered' };
+  if (c.state === 'failed') return { delivery: 'failed', ...(c.note ? { note: line(c.note) } : {}) };
+  if (c.state !== 'done') return { delivery: 'pending', note: ASLEEP_NOTE };
+  let state: unknown;
+  try {
+    state = (JSON.parse(c.result ?? '{}') as { state?: unknown } | null)?.state;
+  } catch {
+    state = undefined;
+  }
+  return state === 'kept' ? { delivery: 'kept', note: KEPT_NOTE } : { delivery: 'delivered', ...(state === 'queued' ? { note: QUEUED_NOTE } : {}) };
+}
+
+// `delivery` is the message's: pending until the thread's computer has taken
+// it, then delivered, or kept for the user (KEPT_NOTE), or failed with why.
 // `replied` is true once the thread has answered and its turn is over;
 // `messages` are the agent's words since the sent message.
 export const sentResult = v.object({
-  delivery: v.union(v.literal('pending'), v.literal('delivered'), v.literal('failed')),
+  delivery,
   note: v.optional(v.string()),
   status: v.string(),
   replied: v.boolean(),
@@ -241,27 +403,47 @@ export const sentResult = v.object({
 });
 
 export const sent = internalQuery({
-  args: { tokenId: v.string(), threadId: v.string(), commandId: v.id('commands'), afterSeq: v.number() },
+  args: { ...whoArgs, threadId: v.string(), commandId: v.id('commands'), afterSeq: v.number() },
   returns: sentResult,
-  handler: async (ctx, { tokenId, threadId, commandId, afterSeq }) => {
-    await liveToken(ctx, tokenId);
-    const t = await threadById(ctx, threadId);
-    const c = await ctx.db.get('commands', commandId);
-    // A command is deleted some time after it finishes (sync:pruneFiles).
-    const delivery: 'pending' | 'delivered' | 'failed' = !c || c.state === 'done' ? 'delivered' : c.state === 'failed' ? 'failed' : 'pending';
-    const { rows } = await textRows(ctx, threadId, SENT_ROWS);
+  handler: async (ctx, { threadId, commandId, afterSeq, ...who }) => {
+    // Asked again at every look, so a disconnect or the switch ends the wait.
+    const { agent, scopes } = await requireConnection(ctx, who, WRITE);
+    const t = await threadOnOffer(ctx, threadId);
+    const got = deliveryOf(await ctx.db.get('commands', commandId));
+    // One that may send but not read is told only where its message got to.
+    const { rows } = scopes.includes(READ) ? await textRows(ctx, threadId, SENT_ROWS) : { rows: [] };
     const since = rows.filter((m) => m.seq > afterSeq);
     // The sent message as the runner mirrored it back, when it has: replies
     // are what the agent said after it, not the end of a turn that was
     // still running when it arrived.
-    const mine = since.find((m) => m.role === 'user' && m.text.startsWith(MCP_PREFIX));
-    const replies = since.filter((m) => m.role === 'assistant' && m.seq > (mine?.seq ?? afterSeq));
+    const mine = since.find((m) => m.role === 'user' && m.text.startsWith(connectedHeader(agent.name)));
+    const replies = mine ? since.filter((m) => m.role === 'assistant' && m.seq > mine.seq) : [];
     return {
-      delivery,
-      ...(c?.note && delivery === 'failed' ? { note: c.note } : {}),
+      ...got,
       status: t.status,
-      replied: delivery === 'delivered' && replies.length > 0 && !BUSY.has(t.status),
+      replied: got.delivery === 'delivered' && replies.length > 0 && !BUSY.has(t.status),
       messages: withinBudget(replies).kept,
     };
+  },
+});
+
+export const startResult = v.object({
+  // As sentResult's, but a new thread is never kept.
+  delivery: v.union(v.literal('pending'), v.literal('delivered'), v.literal('failed')),
+  note: v.optional(v.string()),
+  thread_id: v.optional(v.string()),
+  url: v.optional(v.string()),
+});
+
+export const started = internalQuery({
+  args: { ...whoArgs, commandId: v.id('commands') },
+  returns: startResult,
+  handler: async (ctx, { commandId, ...who }) => {
+    await requireConnection(ctx, who, WRITE);
+    const c = await ctx.db.get('commands', commandId);
+    const got = deliveryOf(c);
+    if (got.delivery === 'pending') return { delivery: 'pending' as const, note: "The computer it starts on hasn't taken it yet, most likely as it's asleep. The thread starts when that computer wakes: find it with list_threads then. Don't start it again." };
+    if (got.delivery === 'failed') return { delivery: 'failed' as const, ...(got.note ? { note: got.note } : {}) };
+    return { delivery: 'delivered' as const, ...(c?.resultThreadId ? { thread_id: c.resultThreadId, ...threadUrl(c.resultThreadId) } : { note: 'It started. Find it with list_threads.' }) };
   },
 });

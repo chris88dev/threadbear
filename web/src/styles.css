@@ -162,6 +162,7 @@ code, pre { font-family: var(--mono); font-size: 13px; }
 .connect-scopes { display: inline-block; text-align: left; margin: 0 0 8px; padding-left: 20px; }
 .connect-buttons { display: flex; justify-content: center; gap: 10px; margin-top: 16px; }
 .connect-failed { color: var(--red); }
+.connect-off { margin: 10px 0; padding: 9px 14px; border: 1px solid var(--line); border-radius: 10px; }
 .connect-copy { display: flex; align-items: center; gap: 8px; margin: 8px 0; text-align: left; }
 .connect-copy code { flex: 1; min-width: 0; padding: 6px 8px; overflow-wrap: anywhere; }
 .connect-list { list-style: none; margin: 14px 0; padding: 0; text-align: left; }

@@ -949,7 +949,7 @@ type Fake = { h: ReturnType<typeof makeHarness>; sync: ConvexSync; calls: Call[]
 // What the fake deployment's photos were fetched from, across setupFull calls in a test.
 const downloads: string[] = [];
 
-function setupFull(opts: { cloudMachineId?: string; threadIsPrivate?: (threadId: string) => boolean; elsewhereThread?: (threadId: string) => ThreadSummary | undefined; arrivingSoon?: (threadId: string) => boolean; heads?: { threadId: string; lastSeq: number }[]; taken?: Set<string>; failApply?: boolean | 'async'; log?: Logger; apiVersion?: number; hold?: (fn: string, args: Record<string, unknown>) => Promise<void> | undefined; holdDownload?: (url: string) => Promise<void> | undefined; answer?: (fn: string, args: Record<string, unknown>) => unknown; loginsShare?: (logins: { email: unknown; box: unknown }[], sentAt: number) => Promise<unknown> } = {}, h = makeHarness()): Fake {
+function setupFull(opts: { cloudMachineId?: string; threadIsPrivate?: (threadId: string) => boolean; elsewhereThread?: (threadId: string) => ThreadSummary | undefined; arrivingSoon?: (threadId: string) => boolean; heads?: { threadId: string; lastSeq: number }[]; taken?: Set<string>; failApply?: boolean | 'async'; log?: Logger; apiVersion?: number; hold?: (fn: string, args: Record<string, unknown>) => Promise<void> | undefined; holdDownload?: (url: string) => Promise<void> | undefined; answer?: (fn: string, args: Record<string, unknown>) => unknown; loginsShare?: (logins: { email: unknown; box: unknown }[], sentAt: number) => Promise<unknown>; outside?: { on: boolean; offers: Record<string, string>; took: unknown[] } } = {}, h = makeHarness()): Fake {
   const calls: Call[] = [];
   // In the order they finish, with hold() keeping some back.
   const landed: Call[] = [];
@@ -987,6 +987,7 @@ function setupFull(opts: { cloudMachineId?: string; threadIsPrivate?: (threadId:
     config: { enabled: true, url: 'https://x.convex.cloud', name: 'TestMac', runnerId: 'r1' },
     key: 'k',
     cloudMachineId: opts.cloudMachineId,
+    ...(opts.outside ? { outsideAgents: { on: () => opts.outside!.on, offered: (id: string) => (opts.outside!.on && opts.outside!.offers[id] ? { folder: opts.outside!.offers[id] } : undefined), key: () => JSON.stringify(opts.outside) } } : {}),
     home: h.cfg.home,
     download: async (url) => {
       downloads.push(url);
@@ -1007,6 +1008,7 @@ function setupFull(opts: { cloudMachineId?: string; threadIsPrivate?: (threadId:
       buttons: (id) => h.runner.listButtons(id).buttons,
     },
     commands: {
+      ...(opts.outside ? { outsideAgent: async (id: string | undefined, args: Record<string, unknown>) => (opts.outside!.took.push([id, args]), { threadId: id ?? 'made', result: { state: 'kept' } }) } : {}),
       interrupt: (id, opts) => {
         applied.push(`interrupt ${id} ${opts?.byMike}`);
         return h.runner.interrupt(id, opts);
@@ -1850,6 +1852,81 @@ test('a create command for a thread outside content holds back starts the new th
   assert.equal(held.rec.outside!.source, 'e'.repeat(40));
   // On Full access as asked, and run on no more than Auto while it's held.
   assert.equal(h.runner.get(held.rec.id).permissionMode, 'auto');
+});
+
+// Agents outside Threadbear, over MCP (outside-agents.ts): what the backend
+// hears of it, which only shows them what's on offer here.
+test('the backend hears whether outside agents are on here and which threads they may see, again as either changes, and an older one neither', async () => {
+  const outside = { on: true, offers: {} as Record<string, string>, took: [] as unknown[] };
+  for (const apiVersion of [BACKEND_API_VERSION, 202]) {
+    Object.assign(outside, { on: true, offers: {} });
+    const { h, sync, calls } = setupFull({ apiVersion, outside });
+    const make = (text: string) => h.runner.create({ text, cwd: h.cfg.defaults.cwd, accountId: 'claude-3' }).thread.id;
+    const [open, hidden] = [make('one'), make('two')];
+    outside.offers[open] = '/w/shop';
+    const settle = async () => {
+      await tick();
+      h.clock.advance(3000);
+      await tick();
+      await sync.flushNow();
+    };
+    const beats = () => calls.filter((c) => c.fn === 'sync:heartbeat').map((c) => (c.args.runner as { outsideAgents?: string }).outsideAgents);
+    const row = (id: string) => calls.filter((c) => c.fn === 'sync:upsertThreads').flatMap((c) => c.args.threads as ThreadDoc[]).findLast((t) => t.threadId === id)!;
+    sync.start();
+    await settle();
+    const newer = apiVersion >= 203;
+    assert.equal(beats().at(-1), newer ? 'on' : undefined);
+    assert.deepEqual([row(open).offered, row(hidden).offered], [newer ? { folder: '/w/shop' } : undefined, undefined]);
+    // Its folder marked private, or the switch, with nothing said in the thread.
+    const changed = async (to: Partial<typeof outside>) => {
+      Object.assign(outside, to);
+      (sync as unknown as { onNotification: (n: unknown) => void }).onNotification({ method: 'settings.updated', params: { settings: {} } });
+      await settle();
+    };
+    await changed({ offers: { [hidden]: '/w/other' } });
+    assert.deepEqual([row(open).offered, row(hidden).offered], [undefined, newer ? { folder: '/w/other' } : undefined]);
+    await changed({ on: false });
+    assert.equal(beats().at(-1), newer ? 'off' : undefined);
+    assert.equal(row(hidden).offered, undefined);
+    await sync.stop();
+  }
+});
+
+test("a message from an outside agent is a command of its own, answered with what became of it, and never the user's send", async () => {
+  const outside = { on: true, offers: {}, took: [] as unknown[] };
+  const { sync, push, calls, applied } = setupFull({ outside });
+  sync.start();
+  await sync.flushNow();
+  const args = { agent: { id: 'g1', name: 'Claude' }, text: 'hello' };
+  push([{ commandId: 'o1', kind: 'outside', threadId: 't1', args, createdAt: 1 }, { commandId: 'o2', kind: 'outside', args, createdAt: 2 }]);
+  await tick(10);
+  assert.deepEqual(outside.took, [['t1', args], [undefined, args]]);
+  assert.deepEqual(applied, []);
+  const ends = calls.filter((c) => c.fn === 'sync:finishCommand').map((c) => c.args);
+  assert.deepEqual(ends.map((e) => [e.commandId, e.ok, e.result, e.resultThreadId]), [['o1', true, '{"state":"kept"}', 't1'], ['o2', true, '{"state":"kept"}', 'made']]);
+  // A runner that can't, as one from before does with any kind it doesn't know.
+  const old = setupFull();
+  old.sync.start();
+  await old.sync.flushNow();
+  old.push([{ commandId: 'o3', kind: 'outside', threadId: 't1', args, createdAt: 1 }]);
+  await tick(10);
+  assert.equal(old.calls.find((c) => c.fn === 'sync:finishCommand')!.args.ok, false);
+  assert.deepEqual(old.applied, []);
+});
+
+test("asking the main computer for a thread from one an outside agent holds back waits for a backend that checks it's kept held", async () => {
+  const ask = async (apiVersion: number, outside: string) => {
+    const { sync, calls } = setupFull({ apiVersion });
+    sync.start();
+    await tick();
+    await sync.flushNow();
+    await sync.fileRequest({ requestId: 'request-1', threadId: 't1', target: 'main', request: { text: 'hi', outside } });
+    await sync.stop();
+    return calls.some((c) => c.fn === 'relay:fileRequest');
+  };
+  await assert.rejects(ask(202, 'mcp'), /backend is updated/);
+  assert.equal(await ask(202, 'email'), true);
+  assert.equal(await ask(203, 'mcp'), true);
 });
 
 // 9 Dec 2026: an agent's send_message from the main Mac arrived as the

@@ -178,6 +178,13 @@ export const userPrefsSnapshot = v.object({
 export const usageResets = v.object({ available: v.number(), nextExpiresAt: v.optional(v.string()), readAt: v.optional(v.string()) });
 export const resetHint = v.object({ why: v.string(), available: v.number(), nextExpiresAt: v.optional(v.string()) });
 
+// API 203: on a thread agents outside Threadbear may see and write in
+// (mcpThreads.ts), with the folder a new one beside it would start in. Its
+// runner's word alone (runner/src/outside-agents.ts `offered`): a thread
+// without it isn't on offer, so one in a private folder, or on an older
+// runner, never is. Not one of threadFields: no phone or browser is sent it.
+export const offeredV = v.object({ folder: v.string() });
+
 export const threadFields = {
   threadId: v.string(),
   runnerId: v.string(),
@@ -687,6 +694,9 @@ export const appSchema = defineSchema({
     askTask: v.optional(v.boolean()),
     // API 183: thread search there: off, on for its own agents (`here`), or its threads sent here for the others too (`shared`).
     threadSearch: v.optional(v.union(v.literal('off'), v.literal('here'), v.literal('shared'))),
+    // API 203: agents outside Threadbear, over MCP (outsideAgents.ts), on or off there. Absent from a
+    // runner from before them, which is handed nothing of theirs.
+    outsideAgents: v.optional(v.union(v.literal('off'), v.literal('on'))),
     // API 148: how many open tasks are overdue, due today or urgent, and red
     // when any is overdue (runner/src/task-badge.ts), for the Tasks button on
     // the phone and the website. Absent when none is.
@@ -1288,7 +1298,7 @@ export const appSchema = defineSchema({
   // view "overflow": a runner key's thread past its view's cap (sync.ts
   // upsertThreads): out of the lists the phone reads whole, everything
   // else kept; wantView is the view it's really in, which reads by id show.
-  threads: defineTable({ ...threadFields, view: v.union(...[...views, 'overflow' as const].map((x) => v.literal(x))), wantView: v.optional(v.union(...views.map((x) => v.literal(x)))), pushedAt: v.optional(v.number()), pushHeldAt: v.optional(v.number()), alertedAt: v.optional(v.number()), updatedMs: v.optional(v.number()) })
+  threads: defineTable({ ...threadFields, offered: v.optional(offeredV), view: v.union(...[...views, 'overflow' as const].map((x) => v.literal(x))), wantView: v.optional(v.union(...views.map((x) => v.literal(x)))), pushedAt: v.optional(v.number()), pushHeldAt: v.optional(v.number()), alertedAt: v.optional(v.number()), updatedMs: v.optional(v.number()) })
     // phone:threadsSince (API 43): the rows written since a client last heard.
     // updatedMs moves with what a list shows, not with the mirror's own push
     // marks, so those re-run nothing.
@@ -1381,7 +1391,7 @@ export const appSchema = defineSchema({
     threadId: v.optional(v.string()),
     // interrupt and call (API 44) come only from the main Mac's runner (relay.ts queueCommand).
     // quickAsk is legacy (retained so existing rows still validate on deploy).
-    kind: v.union(v.literal('send'), v.literal('respond'), v.literal('update'), v.literal('create'), v.literal('page'), v.literal('share'), v.literal('quickAsk'), v.literal('interrupt'), v.literal('call'), v.literal('schedule'), v.literal('picture'), v.literal('press'), v.literal('slashCommands'), v.literal('designReviews'), v.literal('respondReview'), v.literal('parseView'), v.literal('prStates'), v.literal('askTask')),
+    kind: v.union(v.literal('send'), v.literal('respond'), v.literal('update'), v.literal('create'), v.literal('page'), v.literal('share'), v.literal('quickAsk'), v.literal('interrupt'), v.literal('call'), v.literal('schedule'), v.literal('picture'), v.literal('press'), v.literal('slashCommands'), v.literal('designReviews'), v.literal('respondReview'), v.literal('parseView'), v.literal('prStates'), v.literal('askTask'), v.literal('outside')),
     args: v.any(),
     // The phone or browser token that queued it (phone.ts queue), so only that
     // token can cancel it, and its runner runs it only while that token is
@@ -1603,13 +1613,6 @@ export const appSchema = defineSchema({
   // One-use pairing codes (API 80, tokens.ts): what the Mac's QR code
   // carries in place of a token. Only the code's SHA-256; the phone trades
   // the code for a token with tokens:claim within ten minutes, once.
-  // An MCP connection decided in a second browser, waiting a minute for the
-  // browser that started it (mcpHandoff.ts). requestHash is the SHA-256 of
-  // the component's request id.
-  mcpHandoffs: defineTable({ requestHash: v.string(), redirectUrl: v.string(), expiresAt: v.number() })
-    .index('by_request', ['requestHash'])
-    .index('by_expiresAt', ['expiresAt']),
-
   pairingCodes: defineTable({
     hash: v.string(),
     name: v.string(),

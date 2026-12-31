@@ -57,6 +57,7 @@ import type { Account, ArchiveVerdict, UnarchiveVerdict, ApprovalDecision, Appro
 import { REMOTE_ALLOW_REFUSED, remoteAllowRefused, remoteCardShowsAll, summaryField } from './tools.ts';
 import type { Notification } from './runner.ts';
 import type { FromMac } from './runner/new-threads.ts';
+import { heldWhatever } from './runner/outside.ts';
 import type { ScheduleBackend, StoredSchedule } from './schedules.ts';
 import { followSchedules } from './schedule-follow.ts';
 import { ThreadIndex, type RemoteThreads } from './thread-index.ts';
@@ -4040,7 +4041,7 @@ export class ConvexSync {
   async fileRequest(p: { requestId: string; threadId: string; target: string; request: RunnerRequestInput }): Promise<void> {
     this.mustBeOn();
     // A backend from before would refuse the field anyway; this says why.
-    if (p.request.outside && (this.relaySource()?.apiVersion ?? 0) < HELD_CREATE_API_VERSION) throw new Error('Asking for a thread on another runner from a thread outside content holds back works once your Convex backend is updated, which happens with the next runner update.');
+    if (p.request.outside && (this.relaySource()?.apiVersion ?? 0) < (heldWhatever(p.request.outside) ? OUTSIDE_AGENTS_API_VERSION : HELD_CREATE_API_VERSION)) throw new Error('Asking for a thread on another runner from a thread outside content holds back works once your Convex backend is updated, which happens with the next runner update.');
     await this.backend('mutation', 'relay:fileRequest', { key: this.deps.key, ...p });
   }
 
