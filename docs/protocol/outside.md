@@ -278,9 +278,9 @@ can't refresh either.
 A message a runner has already put in a thread's queue goes by the switch there
 once more as it leaves the queue, and as it's handed over (`agentSwitchedOff`):
 off, it's dropped, one kept for a Codex thread's next message included, and a note
-in the thread says so. What a held thread itself says to others still goes, held.
-A disconnect doesn't reach that far: the runner isn't told of one, so what it
-has taken still runs.
+in the thread says so, on the phone and the website too. What a held thread itself
+says to others still goes, held. A disconnect doesn't reach that far: the runner
+isn't told of one, so what it has taken still runs.
 
 **On to another runner.** A held thread's words carry `outside: "mcp"` to other
 threads as an email's do. A runner from before API 203 would take that mark for

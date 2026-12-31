@@ -377,6 +377,9 @@ test('outside agents: a thread one holds back stays on this computer until the u
 
 // Codex's review (31 Dec 2026): the switch counted only as a message came in,
 // so one waiting for a turn to end still ran after it was off.
+// The notes the phone and the website get (sync.ts).
+const mirrored = (h: { events(id: string): object[] }, id: string) => h.events(id).flatMap((e) => (toMessageDoc(id, e as never)?.role === 'note' ? [String((e as { text?: string }).text)] : []));
+
 test('outside agents: one waiting for its turn as the experiment goes off never runs, and the thread says so', async () => {
   const h = setup();
   const dropped = (id: string) => h.notes(id).filter((n) => n.startsWith('A message from the connected agent "Claude" was waiting here when agents outside Threadbear were switched off'));
@@ -387,6 +390,7 @@ test('outside agents: one waiting for its turn as the experiment goes off never 
   h.flip({ on: false });
   await h.finish(id);
   await until(() => dropped(id).length === 1, 'the note');
+  assert.ok(mirrored(h, id).includes(dropped(id)[0]!), 'on the phone and the website too, where the thread shows as unread');
   assert.deepEqual(h.runner.threads.get(id)!.rec.queue, []);
   assert.ok(!h.sent(id).some((t) => t.includes('Ship it')));
   assert.equal(h.runner.get(id).outside, undefined, 'nothing reached it, so nothing holds it');
@@ -430,6 +434,7 @@ test("outside agents: one kept for a Codex thread's next message isn't passed on
   await until(() => h.runner.get(id).status === 'idle', 'idle');
   await h.say(id, 'Ship it');
   await until(() => h.runner.threads.get(id)!.rec.heldMail?.length === 1, 'kept');
+  assert.ok(mirrored(h, id).some((n) => n.includes("wasn't passed to this thread's agent by itself")), 'the phone and the website say so');
   h.runner.threads.get(id)!.rec.heldMail!.push({ text: 'From: Peter', at: new Date().toISOString() });
   h.flip({ on: false });
   h.runner.send(id, 'Go on');

@@ -377,7 +377,7 @@ const BUSY = new Set(['running', 'starting']);
 
 const KEPT_NOTE = "It wasn't acted on. This thread doesn't run on Claude, and only Claude acts on a message from outside Threadbear, so it's kept in the thread and goes in with the next message the user writes there.";
 const QUEUED_NOTE = "The thread was busy, so its agent gets this once it's done with what it's doing.";
-const ASLEEP_NOTE = "The thread's computer hasn't taken it yet, most likely as it's asleep. It's delivered when that computer wakes. Don't send it again.";
+const ASLEEP_NOTE = "The thread's computer hasn't taken it yet. If that computer is asleep, it's delivered when it wakes. Don't send it again.";
 
 const delivery = v.union(v.literal('pending'), v.literal('delivered'), v.literal('kept'), v.literal('failed'));
 type Delivery = typeof delivery.type;

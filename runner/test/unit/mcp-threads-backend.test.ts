@@ -206,7 +206,7 @@ test('send_message is queued as an agent\'s own kind of message, never the user\
   const sent = () => call(s.ctx, mcpThreads.sent, { ...s.who, threadId: 'older', commandId, afterSeq });
   const waiting = await sent();
   assert.deepEqual([waiting.delivery, waiting.replied, waiting.messages], ['pending', false, []]);
-  assert.match(waiting.note, /delivered when that computer wakes/);
+  assert.match(waiting.note, /If that computer is asleep, it's delivered when it wakes/);
   // The runner takes it and starts the turn: delivered, no reply yet.
   assert.deepEqual((await s.pending()).map((x: { kind: string; args: { agent: { name: string } } }) => [x.kind, x.args.agent.name]), [['outside', 'Claude']]);
   assert.equal(await s.take(commandId), true);

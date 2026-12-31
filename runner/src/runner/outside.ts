@@ -131,8 +131,9 @@ export const outsidePart = {
     const first = msg.text.slice(0, msg.text.indexOf('\n') < 0 ? msg.text.length : msg.text.indexOf('\n')).trim().slice(0, 200);
     const what = first ? `A message (${first})` : 'A message';
     const then = msg.outside ? 'Its agent reads it with your next message.' : 'Send a message here to carry on.';
-    const from = strictest(msg.outside, rec.outside?.source) === MCP_SOURCE ? 'an agent outside Threadbear' : 'an email';
-    this.withhold(st, 'outside content came for a Codex thread', `${what} wasn't passed to this thread's agent by itself: it carries something from outside (${from}), and Codex runs tools like email without asking. ${then}`, msg.reply);
+    const byAgent = strictest(msg.outside, rec.outside?.source) === MCP_SOURCE;
+    const from = byAgent ? 'an agent outside Threadbear' : 'an email';
+    this.withhold(st, 'outside content came for a Codex thread', `${what} wasn't passed to this thread's agent by itself: it carries something from outside (${from}), and Codex runs tools like email without asking. ${then}`, msg.reply, byAgent);
     // The runner's network carry-on: no turn runs for it (net-wait.ts).
     this.netWait(st, { kind: 'withheld', turnId: msg.turnId });
     if (msg.seq !== undefined) rec.withheldSeqs = [...new Set([...(rec.withheldSeqs ?? []), msg.seq])];
@@ -155,7 +156,7 @@ export const outsidePart = {
   dropSwitchedOff(this: Runner, st: ThreadState, msg: Pick<QueuedSend, 'text' | 'seq'> & { turnId?: string }): void {
     if (msg.turnId) this.netWait(st, { kind: 'withheld', turnId: msg.turnId });
     if (msg.seq !== undefined) st.rec.withheldSeqs = [...new Set([...(st.rec.withheldSeqs ?? []), msg.seq])];
-    this.withhold(st, 'agents outside Threadbear were switched off', `A message from the connected agent "${connectedAgentName(msg.text) ?? 'An agent'}" was waiting here when agents outside Threadbear were switched off, so this thread's agent didn't get it.`);
+    this.withhold(st, 'agents outside Threadbear were switched off', `A message from the connected agent "${connectedAgentName(msg.text) ?? 'An agent'}" was waiting here when agents outside Threadbear were switched off, so this thread's agent didn't get it.`, undefined, true);
   },
 
   // The same for ones kept for its next message (holdForOwner).
