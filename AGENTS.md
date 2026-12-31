@@ -160,10 +160,11 @@ straight in. Each step: docs/experiments.md, "Adding one, and ending one".
 
 ## Other people's PRs and forks
 
-Before starting on a GitHub issue, check `gh pr list` again. Merge with `gh pr merge
---rebase`, credit rewritten work with `Co-Authored-By:`, and send any comment past Mike
-first. A fork's commit isn't an offer: only the fork watch schedule or Mike naming it
-brings one in. CONTRIBUTING.md, "How my agents take PRs and forks".
+Before starting on a GitHub issue, check `gh pr list` again. Land a PR with
+`tb land` from its cherry-picked commits (`gh pr merge` is refused), then close it.
+Credit rewritten work with `Co-Authored-By:`, and send any comment past Mike first. A
+fork's commit isn't an offer: only the fork watch schedule or Mike naming it brings one
+in. CONTRIBUTING.md, "How my agents take PRs and forks".
 
 ## Doing X? Read Y
 

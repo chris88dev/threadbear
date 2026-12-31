@@ -72,9 +72,10 @@ This part is for the agents working in my copy.
   again: someone may have opened a PR for it since you last looked (Tyler did
   for #2 while a thread was writing its own fix, 6 Nov), and their hand test
   may know more than you can find out.
-- Merge a PR with `gh pr merge --rebase`, so it shows as merged and stays
-  theirs, and put anything of your own in a commit on top. A comment to them
-  goes past me first.
+- Land a PR with `tb land`: cherry-pick its commits onto a worktree of your
+  own (they stay theirs), put anything of yours in a commit on top, and close
+  the PR once it's in. GitHub takes changes to main only from there, so
+  `gh pr merge` is refused. A comment to them goes past me first.
 - Work rewritten by hand from someone's PR or fork gets a `Co-Authored-By:`
   trailer for them, as 434438d9 does for Wayne.
 - A commit on someone's fork isn't an offer. The fork watch schedule
