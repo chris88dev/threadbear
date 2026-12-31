@@ -54,6 +54,14 @@ function what(source: string): string {
   return source === 'email' ? 'An email' : source === MCP_SOURCE ? 'An agent outside Threadbear' : 'Something from outside';
 }
 
+// The hold's own card, with what holds the thread back: the Claude adapter
+// knows only that something does, and says an email (OUTSIDE_SEND_REASON,
+// OUTSIDE_TB_REASON).
+export function saysWhatHolds<T extends { reason?: string; outsideHold?: true }>(req: T, source: string | undefined): T {
+  if (!req.outsideHold || !req.reason || source !== MCP_SOURCE) return req;
+  return { ...req, reason: req.reason.replace('This thread read something from outside (an email)', `${what(source)} started this`) };
+}
+
 // What the agent is told under a message from an agent connected over MCP
 // (outside-agents.ts; Runner.forAgent): only it reads this, not the
 // transcript. Mike let that agent ask for things, so it isn't told to ignore

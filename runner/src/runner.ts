@@ -204,7 +204,7 @@ import { nestedPart, senderPrefix, type NestedPart } from './runner/nested.ts';
 import { FAR_REPORT } from './far-reports.ts';
 import { ceilingPart, type CeilingPart } from './runner/ceiling.ts';
 import { HELD_MAIL_MAX, mailPart, splitNotice, type MailPart } from './runner/mail.ts';
-import { CONNECTED_AGENT_RULES, heldMode, modeNewsLine, OUTSIDE_LIFTED_BY_MODE, outsidePart, strictest, type OutsidePart } from './runner/outside.ts';
+import { CONNECTED_AGENT_RULES, heldMode, modeNewsLine, OUTSIDE_LIFTED_BY_MODE, outsidePart, saysWhatHolds, strictest, type OutsidePart } from './runner/outside.ts';
 import { coldCompactPart, compactionResult, type ColdCompactPart, type Precompact } from './runner/cold-compact.ts';
 import { COPIED_REFUSAL, neutraliseCopied, realCopy } from './real-copy.ts';
 import type { YearTokenAnswer, YearTokenParams } from './year-token-maker.ts';
@@ -4354,7 +4354,7 @@ export class Runner {
           this.notice('error', `Couldn't save part of "${rec.title}": ${(e as Error).message}`);
         }
       },
-      requestApproval: (req) => this.requestApproval(st, gen, req),
+      requestApproval: (req) => this.requestApproval(st, gen, saysWhatHolds(req, rec.outside?.source)),
       requestQuestion: (req) => this.requestQuestion(st, gen, req),
       exited: (err, unreceived) => this.onExited(st, gen, err, unreceived),
     };

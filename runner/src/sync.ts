@@ -22,6 +22,7 @@ import { START_CARD } from './cross-runner.ts';
 import { asPushFailing, pushFailingText, type PushFailing } from './push-failing.ts';
 import { asOthersFull, asStorageFull, otherFullText, storageFullText, type OtherStorageFull, type StorageFull } from './storage-full.ts';
 import { inWords } from './in-words.ts';
+import { OUTSIDE_COMMAND } from './connected-agent.ts';
 import { wakeNote } from './wake-note.ts';
 import type { PoolBackend } from './shared-pools.ts';
 import type { DoneTasks } from './project-tasks-store.ts';
@@ -311,7 +312,7 @@ const SPEND_LIMIT_API_VERSION = 139;
 // API 200: the owner's cloud runner can use Sprites, and moves
 // (CLOUD_SPRITES_API_VERSION).
 // API 201: a runner key's storage being full, said (storage-full.ts).
-export const BACKEND_API_VERSION = 202;
+export const BACKEND_API_VERSION = 203;
 // sync:finishCommand takes `rowsSent`, and a thread's row `newsAt` (convex/cloudTidy.ts).
 export const TIDY_API_VERSION = 199;
 const ARCHIVE_MARKS_SINCE_API_VERSION = 192;
@@ -655,6 +656,10 @@ const PR_STATES_LINE = ':prStates';
 // The heartbeat's `askTask`: this runner answers a task's Ask librarian box on
 // the phones and the website (an `askTask` command, task-ask.ts).
 export const ASK_TASK_API_VERSION = 177;
+// The first with agents outside Threadbear, over MCP (convex/mcp.ts,
+// outside-agents.ts): `outside` commands, and outside content marked `mcp`
+// passed on only to a runner that keeps it held.
+export const OUTSIDE_AGENTS_API_VERSION = 203;
 // The heartbeat's `threadSearch`: whether thread search is on here, and
 // whether this computer's threads are sent for it too (archive-share.ts), so
 // the main Mac can say why one sends nothing (archive:listRunnerArchives).
@@ -1027,6 +1032,9 @@ export type ThreadDoc = {
   waitState?: string;
   turnStartedAt?: string;
   links?: { title: string; url: string; icon?: string }[];
+  // Agents outside Threadbear may see it (API 203, outside-agents.ts): the
+  // folder a new thread beside it starts in.
+  offered?: { folder: string };
   view: 'inbox' | 'hibernating' | 'den';
 };
 
@@ -1248,6 +1256,9 @@ export type CommandHost = {
     thread(id: string, refuse: boolean): Promise<{ had: boolean; refused?: true }>;
     send(threadId: string, text: string, images: ImageRef[], m: FromMac): void;
   };
+  // A message or a new thread from an agent outside Threadbear (API 203),
+  // checked and held back there (outside-agents.ts).
+  outsideAgent?: (threadId: string | undefined, args: Record<string, unknown>) => Promise<{ threadId: string; result: unknown }>;
   // The phone's Reviews sheet (API 86).
   listReviews?: (threadId: string) => unknown;
   getReview?: (threadId: string, reviewId: string) => unknown;
@@ -1304,6 +1315,10 @@ export type SyncDeps = {
   taskWorkspace?: () => boolean;
   // How far thread search is on here (threadSearch on the heartbeat).
   threadSearch?: { here: () => ThreadSearchHere; byUser: () => boolean };
+  // Agents outside Threadbear (outside-agents.ts): whether they're let in,
+  // the folder a thread is offered to them with, and what moves when any
+  // thread's offer may have.
+  outsideAgents?: { on(): boolean; offered(threadId: string): { folder: string } | undefined; key(): string };
   // The Tasks badge's count and tone, or nothing pressing (task-badge.ts).
   taskBadge?: () => { count: number; tone: 'amber' | 'red' } | undefined;
   // Each badge colour's pill from the synced saved views (task-badge.ts
@@ -1870,6 +1885,7 @@ export const THREAD_DOC_SHAPE = {
   waitState: 1,
   turnStartedAt: 1,
   links: [{ title: 1, url: 1, icon: 1 }],
+  offered: { folder: 1 },
   view: 1,
 } as const satisfies DeepShape<ThreadDoc>;
 
@@ -1887,7 +1903,9 @@ function threadSchemaFor(v: number, archived: boolean): { sid: string; shape: Fi
     delete out.earliestSeq;
     delete out.links;
     delete out.doneTasks;
+    delete out.offered;
   }
+  if (v < OUTSIDE_AGENTS_API_VERSION) delete out.offered;
   if (v < DONE_TASKS_API_VERSION) delete out.doneTasks;
   if (v < MOBILE_PICKER_API_VERSION) {
     delete out.poolId;
@@ -2057,7 +2075,7 @@ export function forBackend(d: ThreadDoc, v: number, now: number): ThreadDoc {
   const asks = d.asks !== undefined || d.asksSeq !== undefined || d.next !== undefined;
   const sections = d.needs !== undefined || d.pendingReviews !== undefined || d.waitingForRoom !== undefined;
   const mobilePicker = d.poolId !== undefined || d.modelInUse !== undefined || d.effort !== undefined || d.effortInUse !== undefined;
-  if ((v >= MOBILE_PICKER_API_VERSION || !mobilePicker) && (v >= NEXT_PICK_API_VERSION || (!d.nextPick && d.nextSuggested === undefined)) && (v >= SHARE_PICTURES_API_VERSION || !d.share) && (v >= WOKE_API_VERSION || !d.woke) && (v >= ASKS_API_VERSION || !asks) && (v >= OPTION_NOTES_API_VERSION || !d.asks?.some((a) => a.optionNotes)) && (v >= ASK_RULE_API_VERSION || !d.asks?.some((a) => a.rule)) && (v >= LOOSE_ENDS_API_VERSION || !d.looseEnds) && (v >= DONE_TASKS_API_VERSION || !d.doneTasks) && (v >= RELAY_CARDS_API_VERSION || (!d.review && !d.cardTurn)) && (v >= SECTIONS_API_VERSION || !sections) && (v >= STARTED_BY_API_VERSION || !d.startedBy) && (v >= STARS_API_VERSION || !d.starredAt) && (v >= LINKS_API_VERSION || !d.links) && (v >= ASKED_API_VERSION || !d.asked) && (v >= KEYWORDS_API_VERSION || !d.keywords) && (v >= WAKE_NOTE_API_VERSION || !d.wakeNote) && (v >= TIDY_API_VERSION || !d.newsAt) && (v >= NETWORK_WAIT_API_VERSION || !d.waitingForNetwork) && (v >= COUNCIL_POSE_API_VERSION || !d.council) && (v >= KEEP_WAITING_API_VERSION || (!d.keepWaiting && !d.wakeWhen)) && (v >= WAIT_STATE_API_VERSION || !d.waitState) && (v >= TURN_START_API_VERSION || !d.turnStartedAt) && (v >= SECRETS_API_VERSION || d.pendingApproval?.kind !== 'secret') && (v >= RELAY_API_VERSION || d.pendingApproval?.seq === undefined) && (v >= PLAN_API_VERSION || d.pendingApproval?.kind !== 'approval' || d.pendingApproval.planSeq === undefined) && (v >= APPROVAL_REASON_API_VERSION || d.pendingApproval?.kind !== 'approval' || d.pendingApproval.reason === undefined)) return d;
+  if ((v >= MOBILE_PICKER_API_VERSION || !mobilePicker) && (v >= NEXT_PICK_API_VERSION || (!d.nextPick && d.nextSuggested === undefined)) && (v >= SHARE_PICTURES_API_VERSION || !d.share) && (v >= WOKE_API_VERSION || !d.woke) && (v >= ASKS_API_VERSION || !asks) && (v >= OPTION_NOTES_API_VERSION || !d.asks?.some((a) => a.optionNotes)) && (v >= ASK_RULE_API_VERSION || !d.asks?.some((a) => a.rule)) && (v >= LOOSE_ENDS_API_VERSION || !d.looseEnds) && (v >= DONE_TASKS_API_VERSION || !d.doneTasks) && (v >= RELAY_CARDS_API_VERSION || (!d.review && !d.cardTurn)) && (v >= SECTIONS_API_VERSION || !sections) && (v >= STARTED_BY_API_VERSION || !d.startedBy) && (v >= STARS_API_VERSION || !d.starredAt) && (v >= LINKS_API_VERSION || !d.links) && (v >= ASKED_API_VERSION || !d.asked) && (v >= KEYWORDS_API_VERSION || !d.keywords) && (v >= WAKE_NOTE_API_VERSION || !d.wakeNote) && (v >= TIDY_API_VERSION || !d.newsAt) && (v >= NETWORK_WAIT_API_VERSION || !d.waitingForNetwork) && (v >= COUNCIL_POSE_API_VERSION || !d.council) && (v >= KEEP_WAITING_API_VERSION || (!d.keepWaiting && !d.wakeWhen)) && (v >= WAIT_STATE_API_VERSION || !d.waitState) && (v >= TURN_START_API_VERSION || !d.turnStartedAt) && (v >= OUTSIDE_AGENTS_API_VERSION || !d.offered) && (v >= SECRETS_API_VERSION || d.pendingApproval?.kind !== 'secret') && (v >= RELAY_API_VERSION || d.pendingApproval?.seq === undefined) && (v >= PLAN_API_VERSION || d.pendingApproval?.kind !== 'approval' || d.pendingApproval.planSeq === undefined) && (v >= APPROVAL_REASON_API_VERSION || d.pendingApproval?.kind !== 'approval' || d.pendingApproval.reason === undefined)) return d;
   const out = { ...d };
   if (v < MOBILE_PICKER_API_VERSION) {
     delete out.poolId;
@@ -2114,6 +2132,7 @@ export function forBackend(d: ThreadDoc, v: number, now: number): ThreadDoc {
     out.view = threadView(out, now);
   }
   if (v < DONE_TASKS_API_VERSION) delete out.doneTasks;
+  if (v < OUTSIDE_AGENTS_API_VERSION) delete out.offered;
   if (v < LOOSE_ENDS_API_VERSION) delete out.looseEnds;
   if (v < RELAY_CARDS_API_VERSION) {
     delete out.review;
@@ -2975,6 +2994,7 @@ export class ConvexSync {
       for (const t of this.deps.runner.list(ALL)) if (t.share || (t.woke && v >= WOKE_API_VERSION) || (t.startedBy && v >= STARTED_BY_API_VERSION) || (t.starredAt && v >= STARS_API_VERSION) || (v >= LINKS_API_VERSION && !t.archivedAt && t.actions?.some((a) => a.kind === 'url')) || (v >= ASKS_API_VERSION && card(t)) || (v >= SECTIONS_API_VERSION && sections(t)) || (v >= ASKED_API_VERSION && t.asked && !t.archivedAt) || (v >= KEYWORDS_API_VERSION && t.keywords) || (v >= NETWORK_WAIT_API_VERSION && t.waitingForNetwork) || (v >= COUNCIL_BAR_API_VERSION && t.council && !t.archivedAt) || (v >= KEEP_WAITING_API_VERSION && (t.keepWaiting || personWait(t))) || (v >= WAKE_NOTE_API_VERSION && wakeNote(t)) || (v >= WAIT_STATE_API_VERSION && t.waitState && !t.archivedAt) || (v >= TURN_START_API_VERSION && t.turnStartedAt && !t.archivedAt) || (v >= MOBILE_PICKER_API_VERSION && !t.archivedAt && (t.poolId || t.modelInUse || t.effort || t.effortInUse))) this.mark(t);
       this.scheduleFlush();
     }
+    if (this.running) this.markOffered();
     // The pictures wait for the first heartbeat to say the backend takes them.
     if (v >= ICONS_API_VERSION && this.picturesDue) this.scheduleFlush();
     // Accounts went without their models before the heartbeat said this one takes them.
@@ -4468,8 +4488,11 @@ export class ConvexSync {
         this.threadLiveMoved(n.params.thread.id, n.params.thread.waitState);
         break;
       case 'settings.updated': {
-        // Convex takes this computer's threads only once told of Thread search: soon, not at the next minute.
-        if (!isDeepStrictEqual(this.searchNow(), this.sentSearch)) this.newsSoon();
+        // Convex takes this computer's threads only once told of Thread search,
+        // and answers an agent outside Threadbear until told it's off: soon,
+        // not at the next minute.
+        if (!isDeepStrictEqual(this.switchesNow(), this.sentSwitches)) this.newsSoon();
+        this.markOffered();
         // Tasks switched on or off: every open done card gains or loses its strip.
         const on = this.deps.doneTasks?.on?.();
         if (on === this.doneTasksOn) break;
@@ -4525,6 +4548,7 @@ export class ConvexSync {
         this.lists.projects = n.params.projects;
         this.dirtyLists.add('projects');
         this.picturesDue = true;
+        this.markOffered();
         this.scheduleFlush();
         break;
       case 'schedules.updated':
@@ -4816,6 +4840,20 @@ export class ConvexSync {
     }
   }
 
+  // What agents outside Threadbear are offered has moved (the experiment, a
+  // private folder, a project's folders): every open thread's row says so.
+  private offers?: string;
+
+  private markOffered(): void {
+    const agents = this.deps.outsideAgents;
+    if (!agents || (this.backendApiVersion ?? 0) < OUTSIDE_AGENTS_API_VERSION) return;
+    const now = agents.key();
+    if (now === this.offers) return;
+    this.offers = now;
+    for (const t of this.deps.runner.list(['inbox', 'snoozed'])) this.mark(t, true);
+    this.scheduleFlush();
+  }
+
   private mark(t: ThreadSummary, now_ = false): void {
     if (this.cardChanged.delete(t.id)) now_ = true;
     this.missing.delete(t.id);
@@ -4862,6 +4900,8 @@ export class ConvexSync {
     if (doc.wakeWhen && this.deps.runner.threadIsPrivate?.(t.id)) delete doc.wakeWhen;
     const newsAt = this.deps.cloudMachineId ? this.deps.runner.newsAt?.(t.id) : undefined;
     if (newsAt) doc.newsAt = newsAt;
+    const offered = t.archivedAt ? undefined : this.deps.outsideAgents?.offered(t.id);
+    if (offered) doc.offered = { folder: this.scrubber.safeText(offered.folder) };
     if (doc.doneTasks) this.withDoneTasks.add(t.id);
     else this.withDoneTasks.delete(t.id);
     // Against the row as this backend took it: `sent` holds that, without
@@ -6514,14 +6554,19 @@ export class ConvexSync {
     if ((this.backendApiVersion ?? 0) >= TASK_BADGE_API_VERSION) this.newsSoon();
   }
 
-  // What Convex last took of thread search. Undefined: one that said otherwise failed, and may have got there.
-  private sentSearch?: ReturnType<ConvexSync['searchNow']> = {};
+  // What Convex last took of thread search and agents outside Threadbear. Undefined: one that said otherwise failed, and may have got there.
+  private sentSwitches?: ReturnType<ConvexSync['switchesNow']> = {};
 
-  private searchNow(): { threadSearch?: 'off' | 'here' | 'shared'; sendsThreads?: true } {
+  private switchesNow(): { threadSearch?: 'off' | 'here' | 'shared'; sendsThreads?: true; outsideAgents?: 'on' | 'off' } {
     const search = this.deps.threadSearch;
     const api = this.backendApiVersion ?? 0;
-    if (!search || api < THREAD_SEARCH_API_VERSION) return {};
-    return { threadSearch: search.here(), ...(api >= ARCHIVE_BY_USER_API_VERSION && search.byUser() ? { sendsThreads: true } : {}) };
+    const agents = api >= OUTSIDE_AGENTS_API_VERSION ? this.deps.outsideAgents : undefined;
+    return {
+      ...(search && api >= THREAD_SEARCH_API_VERSION ? { threadSearch: search.here(), ...(api >= ARCHIVE_BY_USER_API_VERSION && search.byUser() ? { sendsThreads: true as const } : {}) } : {}),
+      // 'off' too: it says this release keeps what one sent held back, so
+      // another runner may pass that on to it.
+      ...(agents ? { outsideAgents: agents.on() ? ('on' as const) : ('off' as const) } : {}),
+    };
   }
 
   // A heartbeat in a moment, if what it says has moved by then.
@@ -6529,7 +6574,7 @@ export class ConvexSync {
     if (!this.running || this.badgeTimer) return;
     this.badgeTimer = this.deps.clock.setTimeout(() => {
       this.badgeTimer = undefined;
-      if (!this.running || (this.taskNewsNow() === this.sentBadge && isDeepStrictEqual(this.searchNow(), this.sentSearch))) return;
+      if (!this.running || (this.taskNewsNow() === this.sentBadge && isDeepStrictEqual(this.switchesNow(), this.sentSwitches))) return;
       this.heartbeatTimer?.cancel();
       this.heartbeat();
     }, 2000);
@@ -6584,7 +6629,7 @@ export class ConvexSync {
           },
         }
       : {};
-    const search = this.searchNow();
+    const search = this.switchesNow();
     const runner = {
       runnerId: this.runnerId,
       name: this.name,
@@ -6635,8 +6680,8 @@ export class ConvexSync {
         this.sawBackend(r);
         this.startupHeartbeatRetryMs = 1000;
         // The first one can't say it, not knowing the backend's version yet.
-        this.sentSearch = search;
-        if (!isDeepStrictEqual(this.searchNow(), search)) this.newsSoon();
+        this.sentSwitches = search;
+        if (!isDeepStrictEqual(this.switchesNow(), search)) this.newsSoon();
         const cloudIdle = (r as { cloudIdle?: { changing?: unknown } } | null)?.cloudIdle;
         this.cloudIdleMs = cloudDelay(this.deps.cloudMachineId, cloudIdle);
         if (this.cloudIdleMs && !cloudIdle?.changing && !this.queueRead) void this.readQueue();
@@ -6675,12 +6720,12 @@ export class ConvexSync {
         // Only that: while a network blip lasted, this would leave `turn` and
         // the like off message rows, and they're never written again.
         if (!this.backendHeard && /validat/i.test(String(e))) this.backendApiVersion = undefined;
-        if (!isDeepStrictEqual(search, this.sentSearch)) this.sentSearch = undefined;
+        if (!isDeepStrictEqual(search, this.sentSwitches)) this.sentSwitches = undefined;
         // Schedules and the other runners' index wait for this handshake.
         // A single failed request at startup used to leave them unavailable
         // for a whole minute, even after the connection had recovered. So does
         // Thread search turned on or off here, till Convex has heard.
-        if (this.running && (!this.backendHeard || !isDeepStrictEqual(this.searchNow(), this.sentSearch)) && !this.keyRejected && !refused && !refusedForGood(e) && !retryLater(e)) {
+        if (this.running && (!this.backendHeard || !isDeepStrictEqual(this.switchesNow(), this.sentSwitches)) && !this.keyRejected && !refused && !refusedForGood(e) && !retryLater(e)) {
           if (!this.backendHeard && this.startupHeartbeatRetryMs === 1000) this.deps.log.info('convex startup heartbeat failed; retrying', { error: String(e) });
           this.heartbeatTimer?.cancel();
           this.heartbeatTimer = this.deps.clock.setTimeout(() => this.heartbeat(), this.startupHeartbeatRetryMs);
@@ -7703,6 +7748,12 @@ export class ConvexSync {
           return { thread: { id: mac.id } };
         });
         return { threadId: thread.id };
+      }
+      // Its own kind, never a `send` with a mark on it: a runner from before
+      // it doesn't know the kind, so it can't take one for the user's.
+      case OUTSIDE_COMMAND: {
+        if (!host.outsideAgent) throw new Error("This runner can't take messages from agents outside Threadbear.");
+        return host.outsideAgent(threadId, a);
       }
       case 'interrupt': {
         if (!host.interrupt) throw new Error("This runner can't stop a turn from another Mac.");

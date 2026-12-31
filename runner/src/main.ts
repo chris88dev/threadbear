@@ -173,6 +173,8 @@ import { ceilingMode, lowerMode } from './runner/ceiling.ts';
 import { EFFORT_LEVELS, ErrorCode, RpcError, isPermissionMode, type Account, type EffortLevel, type PermissionMode } from './protocol.ts';
 import { ArtifactWatches } from './artifact-watch.ts';
 import { ownFolder } from './secrets.ts';
+import { MCP_SOURCE } from './connected-agent.ts';
+import { OutsideAgents } from './outside-agents.ts';
 import { WorkedProjects } from './worked-projects.ts';
 
 // Tells launch.mjs this runner calls its listening() hook (release.ts), so
@@ -1388,6 +1390,14 @@ async function main(): Promise<void> {
     had: (id, messageId) => runner.hadFromMac(id, messageId),
     now: () => Date.now(),
   }) : undefined;
+  const outsideAgents = new OutsideAgents({
+    runner,
+    projects,
+    // As archive search has them, links and worktrees followed.
+    isPrivateFolder: (dir) => privacy.folder(dir),
+    privateFolders: () => privateFolderList(),
+    elsewhere: (id) => (peers.owns(id) ? store.load(id) : undefined),
+  });
   const sync = new ConvexSync({
     cloudMachineId,
     backendHeard: () => {
@@ -1453,6 +1463,8 @@ async function main(): Promise<void> {
     // on whichever runner has the thread.
     commands: {
       ...phoneCommands(runner, peers),
+      // An agent outside Threadbear's message, or the thread it starts.
+      outsideAgent: (threadId, args) => outsideAgents.take(threadId, args),
       // A schedule's own runner gets its command, so the scheduler here is its.
       // Mike's, from his phone: resuming lifts a schedule's ceiling, as from the
       // app (schedules.ts, "Ceilings").
@@ -1500,6 +1512,7 @@ async function main(): Promise<void> {
     memory: memorySync,
     sharedUsage: usage,
     threadSearch,
+    outsideAgents: { on: () => outsideAgents.on(), offered: (id) => outsideAgents.offeredThread(id), key: () => outsideAgents.key() },
     taskWorkspace: () => taskStore.workspace(),
     taskBadge: () => taskBadge(taskStore.list(), localDay(new Date())),
     taskBadges: (views) => countTaskBadges(views),
@@ -2779,6 +2792,7 @@ async function main(): Promise<void> {
     self: () => syncRunnerId,
     runnerName: (id) => runnerNames.get(id),
     has: (id) => runner.has(id),
+    unreadSource: () => (outsideAgents.on() ? MCP_SOURCE : undefined),
     // Held to the watch's ceiling (runner/ceiling.ts): the starter raised
     // above it since, Mike reads the reply instead.
     deliver: (starter, text, ceiling, outside) => {
