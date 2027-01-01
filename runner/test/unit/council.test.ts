@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { FakeAccounts, FakeAdapter, makeHarness, testConfig, tick, tmpDir, withCodex, type FakeSession } from '../helpers/fakes.ts';
+import { makePng } from '../helpers/png.ts';
 import {
   COUNCIL_ANSWER_REASON, COUNCIL_WORK_REASON, COUNCIL_ATTACK_MS, COUNCIL_CAP_MS, COUNCIL_CHAIR_MS, COUNCIL_FACTS, COUNCIL_NO_LAND, COUNCIL_PICK_MS, COUNCIL_ROUND_MS, addCouncilFact, attackBrief, beginAttack,
   beginEvidence, chairBrief, clipOutput, councilAnswer, councilProgress, councilCard, councilDetails, councilNotice, councilRunning, councilStatus, councilThreads, councilWants, councilWorked, councilWorkers,
@@ -17,6 +18,7 @@ import {
 import { commandList, parseCommand, planCommand } from '../../src/slash-commands.ts';
 import { folderCopiesRoot, listFolderCopies } from '../../src/folder-copy.ts';
 import { Runner, type Notification } from '../../src/runner.ts';
+import { closedReviewsNote } from '../../src/runner/reviews.ts';
 import { ThreadStore } from '../../src/store.ts';
 import { nullLogger } from '../../src/log.ts';
 import { ACP_AGENTS } from '../../src/adapters/acp/agents.ts';
@@ -879,6 +881,9 @@ test("council: what the user writes while it runs is a fact for the seats and th
   const sentBefore = h.session(id).sent.length;
   const c = await council(h, id);
   const deadline = c.deadline;
+  const picture = path.join(h.home, 'a.png');
+  fs.writeFileSync(picture, makePng(2, 2));
+  const { review } = h.runner.createReview(id, { title: 'Account picker', options: [{ id: 'A', title: 'First', path: picture }] });
   h.runner.send(id, 'It has to work with no signal.');
   await tick();
   assert.deepEqual(c.facts?.map((f) => f.text), ['It has to work with no signal.']);
@@ -901,6 +906,7 @@ test("council: what the user writes while it runs is a fact for the seats and th
   assert.ok(h.said(id).some((n) => /its answer will arrive here when it's done\. Your message went to this thread's agent/.test(n)));
   assert.equal(c.facts?.length, 1);
   assert.match(h.session(id).sent.at(-1)!.text, /what about the phone/);
+  assert.ok(h.session(id).sent.at(-1)!.text.includes(closedReviewsNote([review])), 'and hears now of the review the fact closed');
   reply(h, c.chair!.threadId, VERDICT);
   await tick();
   assert.equal(c.phase, 'answered');
